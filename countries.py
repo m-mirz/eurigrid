@@ -74,6 +74,9 @@ COUNTRIES = {
     # built, not as the war has left them; its load as before the war
     "UA": {"name": "Ukraine", "mean_load": 17_000, "rooftop_solar": 1_500, "like": "PL"},
     "MD": {"name": "Moldova", "mean_load": 800, "rooftop_solar": 50, "like": "PL"},
+    "EE": {"name": "Estonia", "mean_load": 1_000, "rooftop_solar": 400, "like": "PL"},
+    "LV": {"name": "Latvia", "mean_load": 850, "rooftop_solar": 300, "like": "PL"},
+    "LT": {"name": "Lithuania", "mean_load": 1_450, "rooftop_solar": 1_000, "like": "PL"},
 }
 VOLTAGE = {400: 380, 225: 220}
 # powerplantmatching technology or fuel -> eGon carrier

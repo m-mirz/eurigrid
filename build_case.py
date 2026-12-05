@@ -277,12 +277,21 @@ def dispatch(load, gen):
     """Set gen.p: renewables first, then the rest pro rata, per country, each
     country's demand raised by LOSS_SHARE so that the slack takes little and
     its place matters little. A country without generation (Luxembourg) is
-    supplied by Germany, as Amprion does."""
+    supplied by Germany, as Amprion does; so is what a country's generation
+    cannot cover (Estonia, whose oil-shale plants powerplantmatching lacks)."""
     gen["p"] = 0.0
     demand = load.groupby("country").p.sum() * (1 + LOSS_SHARE)
     for country in sorted(set(demand.index) - set(gen.country)):
         print(f"{country}: load {demand[country]:8.0f} MW  no generation: supplied from DE")
         demand["DE"] += demand.pop(country)
+    ren_all = gen.carrier.isin(RENEWABLE)
+    cap = gen.avail.where(ren_all, gen.p_nom).groupby(gen.country).sum()
+    for country in sorted(demand.index):
+        short = demand[country] - cap.get(country, 0.0)
+        if country != "DE" and short > 0:
+            print(f"{country}: generation short by {short:.0f} MW: supplied from DE")
+            demand[country] -= short
+            demand["DE"] += short
     for country, g in gen.groupby("country"):
         d = demand.get(country, 0.0)
         ren = g.carrier.isin(RENEWABLE)

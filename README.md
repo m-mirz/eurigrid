@@ -9,9 +9,10 @@ nodes, one hour, solved AC power flow included (SV profile). With
 place of its aggregated nodes; with all nine (AT, BE, CH, CZ, DK, FR, LU,
 NL, PL), the case is Germany with all its neighbours in detail: 2,880 buses,
 5,137 lines. Further out, Spain, Portugal, Italy, Slovenia, Slovakia,
-Hungary, the Balkans, Ukraine and Moldova can be added too (ES, PT, IT,
-SI, SK, HU, HR, BA, RS, ME, XK, MK, AL, GR, BG, RO, UA, MD): with all
-twenty-seven, 5,606 buses, 9,777 lines, 4,970 substations.
+Hungary, the Balkans, Ukraine, Moldova and the Baltic states can be added
+too (ES, PT, IT, SI, SK, HU, HR, BA, RS, ME, XK, MK, AL, GR, BG, RO, UA, MD,
+EE, LV, LT): with all thirty, the synchronous grid of Continental Europe
+less Turkey and North Africa: 5,675 buses, 9,882 lines, 5,037 substations.
 
 ## Build
 
@@ -22,7 +23,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
 ./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
-./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD
+./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -45,7 +46,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   covers the rest pro rata to capacity, with 0.4 % on top for the losses, so
   the slack takes little. Each foreign country is balanced on its own, at one
   node per voltage level; Luxembourg, without generation, is supplied from
-  Germany. HVDC links are left out.
+  Germany, and so is what a country's generation cannot cover (Denmark's
+  aggregated node, by 48 MW; Estonia, by about 300 MW, as
+  powerplantmatching lacks its oil-shale plants). HVDC links are left out.
 - Loads at cos φ 0.97. Buses with at least 100 MW of controllable generation
   hold 1.03 p.u.; reactive limits ±50 % of that capacity.
 - Transformer reactance u_k on the transformer rating (eGon stores u_k / s_nom).
@@ -81,8 +84,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   eGon has no node for Spain, Portugal, Italy, Slovenia, Slovakia, Hungary
   and the Balkans: for these the hour's load (against its yearly mean) and
   the availability of wind, solar and run-of-river are another country's,
-  France's for Spain, Portugal and Italy, Poland's for Ukraine and Moldova
-  and Austria's for the others (`"like"` in `COUNTRIES`).
+  France's for Spain, Portugal and Italy, Poland's for Ukraine, Moldova and
+  the Baltic states and Austria's for the others (`"like"` in `COUNTRIES`).
 - Ukraine and Moldova run at 330 and 750 kV besides 220 and 400 kV; their
   levels are kept as they are. Ukraine is as OSM and powerplantmatching hold
   it: its grid and plants as built, Crimea and the occupied areas included,
