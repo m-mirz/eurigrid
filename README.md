@@ -9,9 +9,9 @@ nodes, one hour, solved AC power flow included (SV profile). With
 place of its aggregated nodes; with all nine (AT, BE, CH, CZ, DK, FR, LU,
 NL, PL), the case is Germany with all its neighbours in detail: 2,880 buses,
 5,137 lines. Further out, Spain, Portugal, Italy, Slovenia, Slovakia,
-Hungary and the Balkans can be added too (ES, PT, IT, SI, SK, HU, HR, BA,
-RS, ME, XK, MK, AL, GR, BG, RO): with all twenty-five, 5,312 buses, 9,302
-lines, 4,716 substations.
+Hungary, the Balkans, Ukraine and Moldova can be added too (ES, PT, IT,
+SI, SK, HU, HR, BA, RS, ME, XK, MK, AL, GR, BG, RO, UA, MD): with all
+twenty-seven, 5,606 buses, 9,777 lines, 4,970 substations.
 
 ## Build
 
@@ -22,7 +22,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
 ./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
-./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO
+./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -81,12 +81,16 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   eGon has no node for Spain, Portugal, Italy, Slovenia, Slovakia, Hungary
   and the Balkans: for these the hour's load (against its yearly mean) and
   the availability of wind, solar and run-of-river are another country's,
-  France's for Spain, Portugal and Italy and Austria's for the others
-  (`"like"` in `COUNTRIES`).
+  France's for Spain, Portugal and Italy, Poland's for Ukraine and Moldova
+  and Austria's for the others (`"like"` in `COUNTRIES`).
+- Ukraine and Moldova run at 330 and 750 kV besides 220 and 400 kV; their
+  levels are kept as they are. Ukraine is as OSM and powerplantmatching hold
+  it: its grid and plants as built, Crimea and the occupied areas included,
+  not as the war has left them; its load (17 GW) is from before the war.
 - Greece's grid is 400/150 kV, and only its 400 kV level is in OSM's
   220/380 kV-and-up network here.
 - Generation: power plants in operation from powerplantmatching, at their
-  nearest bus, or the nearest 380 kV bus from 400 MW; rooftop solar spread
+  nearest bus, or the nearest bus of 330 kV or more from 400 MW; rooftop solar spread
   like the load.
 - Load and generation go only to buses on two circuits or more: the end of a
   single line is in reality meshed by the 110/150 kV grid left out here.
@@ -99,8 +103,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   OSM likely misses circuits (underground cables). The lowest voltage,
   0.92 p.u., is around Palermo. With all fifteen, one more: a German 220 kV
   line near the Polish border at 106 %. With all twenty-five, the lowest
-  voltage is 0.88 p.u., in northeastern Romania, far from large plants and
-  without its lines to Moldova and Ukraine.
+  voltage is 0.88 p.u., in northeastern Romania: 1.1 GW of load on ten
+  buses with little generation nearby, short of reactive power over long
+  220 kV lines (the real grid has more 400 kV there, and compensation).
 
 ## Data and licences
 

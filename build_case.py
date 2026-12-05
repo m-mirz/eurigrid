@@ -343,7 +343,7 @@ def build(bus, line, trafo, load, gen):
             # foreign nodes stand for a whole country: wide reactive range
             q = g.p_nom.sum() if bus.country[b] != "DE" else Q_RANGE * ctl_cap[b]
             pp.create_gen(
-                net, pbus[b], p_mw=p, vm_pu=V_SET[int(bus.v_nom[b])],
+                net, pbus[b], p_mw=p, vm_pu=V_SET.get(int(bus.v_nom[b]), 1.03),
                 sn_mva=g.p_nom.sum(), max_q_mvar=q, min_q_mvar=-q,
                 max_p_mw=g.p_nom.sum(), min_p_mw=0.0, name=name,
             )

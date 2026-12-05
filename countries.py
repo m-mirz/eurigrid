@@ -13,8 +13,8 @@ Simplifications:
   charging and rating)
 - transformers get u_k = 12 % on their rating, as OSM gives no impedance
 - load and plants go only to buses on two circuits or more; a plant to
-  its nearest such bus, or to the nearest such 380 kV bus from
-  BIG_PLANT_MW on
+  its nearest such bus, or to the nearest such bus of 330 kV or more
+  (380 kV, and 330 and 750 kV in Ukraine and Moldova) from BIG_PLANT_MW on
 - a country's load for the hour is eGon's for its aggregated node, scaled to
   today's yearly mean (COUNTRIES); the availability of its wind, solar and
   run-of-river is eGon's too; for a country eGon has no node for, both come
@@ -37,7 +37,7 @@ ID_BASE = 900_000  # bus, line and transformer ids, clear of eGon's
 UK = 0.12
 JOIN_KM = 25.0  # a border line's German end must be this close to an eGon bus
 YEAR = 2025
-BIG_PLANT_MW = 400  # plants this large go to the nearest 380 kV bus
+BIG_PLANT_MW = 400  # plants this large go to the nearest bus of 330 kV or more
 # Per country: name in powerplantmatching, yearly mean load (MW) and rooftop
 # solar (MW) today; both approximate
 COUNTRIES = {
@@ -70,6 +70,10 @@ COUNTRIES = {
     "GR": {"name": "Greece", "mean_load": 5_900, "rooftop_solar": 3_000, "like": "AT"},
     "BG": {"name": "Bulgaria", "mean_load": 4_200, "rooftop_solar": 1_500, "like": "AT"},
     "RO": {"name": "Romania", "mean_load": 6_300, "rooftop_solar": 2_000, "like": "AT"},
+    # Ukraine as OSM and powerplantmatching hold it: its grid and plants as
+    # built, not as the war has left them; its load as before the war
+    "UA": {"name": "Ukraine", "mean_load": 17_000, "rooftop_solar": 1_500, "like": "PL"},
+    "MD": {"name": "Moldova", "mean_load": 800, "rooftop_solar": 50, "like": "PL"},
 }
 VOLTAGE = {400: 380, 225: 220}
 # powerplantmatching technology or fuel -> eGon carrier
@@ -257,7 +261,7 @@ def add_countries(codes, bus, line, trafo, load, gen):
         p = p[p.carrier.notna() & (p.Capacity > 0)]
         i, _ = nearest(here, p.lon.values, p.lat.values)
         at = here.index[i]
-        ehv = here[here.v_nom == 380]
+        ehv = here[here.v_nom >= 330]
         big = p.Capacity.values >= BIG_PLANT_MW
         if len(ehv) and big.any():
             j, _ = nearest(ehv, p.lon.values[big], p.lat.values[big])
