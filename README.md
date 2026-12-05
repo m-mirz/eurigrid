@@ -15,8 +15,12 @@ aggregated nodes, or joins the case:
   RS, ME, XK, MK, AL, GR, BG, RO, UA, MD, EE, LV, LT): the synchronous grid of
   Continental Europe, less Turkey and North Africa;
 - with the Nordic countries too (NO, SE, FI): the Nordic synchronous area as
-  a second AC island, with eastern Denmark; 6,266 buses, 10,786 lines and
-  5,584 substations in all.
+  a second AC island, with eastern Denmark;
+- with Great Britain and Ireland too (GB, IE): their synchronous areas as
+  two more islands, Northern Ireland with Ireland; 6,834 buses, 11,850
+  lines and 6,066 substations in all, every synchronous area of the ENTSO-E
+  grid in OSM's data (not Cyprus, nor Iceland and Turkey, which are not
+  members either).
 
 ## Build
 
@@ -27,7 +31,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
 ./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
-./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT,NO,SE,FI
+./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT,NO,SE,FI,GB,IE
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -53,7 +57,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   generation, is supplied from Germany, and so is what a country's
   generation cannot cover (Denmark's aggregated node, by 48 MW; Estonia, by
   about 300 MW, as powerplantmatching lacks its oil-shale plants): in the
-  Nordic area, Norway does that (for eastern Denmark). HVDC links are left
+  Nordic area Norway does that (for eastern Denmark), in Ireland's Ireland
+  (for Northern Ireland). HVDC links are left
   out; each synchronous area has a slack of its own, in the Continental one
   the German 380 kV bus with the most controllable generation, in the
   others the bus with the most.
@@ -76,8 +81,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## Countries in detail (`--countries`)
 
 - Grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025, version 0.7);
-  400 and 420 kV taken as 380 kV, 225 and 236 kV as 220 kV, other levels
-  (300, 330, 750 kV) as they are; each line's circuits as lines of their
+  400 and 420 kV taken as 380 kV, 225 and 236 kV as 220 kV, 254 kV as
+  275 kV, other levels (275, 300, 330, 750 kV) as they are; each line's circuits as lines of their
   own; transformers at u_k = 12 % on their rating.
 - OSM splits a substation where its lines carry different voltage tags
   (Norway's 420 kV meeting Sweden's 400 kV; 380/400 kV in Italy): buses of
@@ -91,8 +96,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   to Germany is joined to the nearest eGon bus of its voltage; lines to
   other countries are left out, so each country balances on its own, and
   the few 220 kV parts held only by those fall away.
-- Synchronous areas: the Continental one, and the Nordic one when Norway,
-  Sweden or Finland is modelled, each the largest island of its buses.
+- Synchronous areas: the Continental one, the Nordic one when Norway,
+  Sweden or Finland is modelled, Great Britain's and Ireland's when the
+  United Kingdom or Ireland is, each the largest island of its buses. The
+  United Kingdom lies in two (Great Britain; Northern Ireland, with
+  Ireland), like Denmark.
   Parts in neither are left out, with their share of the load: Sardinia and
   the Balearic Islands (about 3 % of Italy and Spain), and eastern Denmark
   (about half of Denmark) without the Nordic countries. Sicily, on AC
@@ -103,8 +111,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   countries: for those the hour's load (against its yearly mean) and the
   availability of wind, solar and run-of-river are another country's:
   France's for Spain, Portugal and Italy, Poland's for Ukraine, Moldova and
-  the Baltic states, Denmark's for the Nordic countries, Austria's for the
-  others (`"like"` in `COUNTRIES`).
+  the Baltic states, Denmark's for the Nordic countries, the Netherlands'
+  for the United Kingdom and Ireland, Austria's for the others (`"like"` in `COUNTRIES`).
 - Ukraine is as OSM and powerplantmatching hold it: its grid and plants as
   built, Crimea and the occupied areas included, not as the war has left
   them; its load (17 GW) is from before the war.
@@ -125,8 +133,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   Germany near the Dutch and Polish borders. Voltages run from 0.88 p.u.
   (Stockholm; around Palermo 0.88 too) to 1.12 p.u. (lightly loaded lines in
   the far north of Norway and Finland).
-- gridoxide solves the same case to within 0.03 p.u. in the Continental area
-  and 0.04 p.u. in the Nordic one; the two differ where many generators sit
+- gridoxide solves the same case to within 0.03 p.u. in the Continental area,
+  0.04 p.u. in the Nordic one, 0.003 and 0.013 p.u. in Great Britain and
+  Ireland; the two differ where many generators sit
   at their reactive limits (Sweden, Estonia).
 
 ## Data and licences

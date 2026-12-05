@@ -92,15 +92,18 @@ COUNTRIES = {
     "NO": {"name": "Norway", "mean_load": 15_500, "rooftop_solar": 500, "like": "DK"},
     "SE": {"name": "Sweden", "mean_load": 15_000, "rooftop_solar": 3_000, "like": "DK"},
     "FI": {"name": "Finland", "mean_load": 9_500, "rooftop_solar": 1_000, "like": "DK"},
+    # the United Kingdom: Great Britain, and Northern Ireland with Ireland
+    "GB": {"name": "United Kingdom", "mean_load": 31_000, "rooftop_solar": 6_000, "like": "NL"},
+    "IE": {"name": "Ireland", "mean_load": 3_500, "rooftop_solar": 800, "like": "NL"},
 }
-VOLTAGE = {400: 380, 420: 380, 225: 220, 236: 220}
+VOLTAGE = {400: 380, 420: 380, 225: 220, 236: 220, 254: 275}
 # OSM buses of one level after VOLTAGE this close, or joined by a transformer,
 # are one bus: OSM splits a substation by its lines' voltage tags (400/420 kV
 # where Norway meets Sweden, 380/400 kV in Italy)
 SAME_BUS_KM = 0.1
 # synchronous areas besides the continent's, linked to it by DC only: each is
 # kept, as an AC island of its own, if a country of it is modelled
-AREAS = {"Nordic": ["NO", "SE", "FI"]}
+AREAS = {"Nordic": ["NO", "SE", "FI"], "Great Britain": ["GB"], "Ireland": ["IE"]}
 # powerplantmatching technology or fuel -> eGon carrier
 CARRIER = {
     "Run-Of-River": "run_of_river",
