@@ -5,34 +5,51 @@ Sources (see fetch_countries.py):
 - grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025), Zenodo 18619025
 - power plants: powerplantmatching (PyPSA), those in operation
 - population: GeoNames populated places, to spread load and rooftop solar
+  (each place over its three nearest buses)
 
 Simplifications:
 - 400 kV is taken as 380 kV, 225 kV as 220 kV; each OSM line row's circuits
   become lines of their own (n circuits: n times the impedance, a 1/n of
   charging and rating)
 - transformers get u_k = 12 % on their rating, as OSM gives no impedance
+- load and plants go only to buses on two circuits or more; a plant to
+  its nearest such bus, or to the nearest such 380 kV bus from
+  BIG_PLANT_MW on
 - a country's load for the hour is eGon's for its aggregated node, scaled to
   today's yearly mean (COUNTRIES); the availability of its wind, solar and
   run-of-river is eGon's too
 - lines between two countries modelled in detail are kept; a line to Germany
   ends at the nearest eGon bus of its voltage; lines to any other country
-  are left out
+  are left out, and so is any part not synchronous with the continent
+  (eastern Denmark), with its share of the load
 """
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 DATA = Path(__file__).parent / "data"
 ID_BASE = 900_000  # bus, line and transformer ids, clear of eGon's
 UK = 0.12
 JOIN_KM = 25.0  # a border line's German end must be this close to an eGon bus
 YEAR = 2025
+BIG_PLANT_MW = 400  # plants this large go to the nearest 380 kV bus
 # Per country: name in powerplantmatching, yearly mean load (MW) and rooftop
 # solar (MW) today; both approximate
 COUNTRIES = {
     "AT": {"name": "Austria", "mean_load": 7_300, "rooftop_solar": 7_000},
     "CH": {"name": "Switzerland", "mean_load": 6_700, "rooftop_solar": 6_000},
+    "FR": {"name": "France", "mean_load": 51_000, "rooftop_solar": 10_000},
+    "NL": {"name": "Netherlands", "mean_load": 13_000, "rooftop_solar": 15_000},
+    "BE": {"name": "Belgium", "mean_load": 9_500, "rooftop_solar": 8_000},
+    "LU": {"name": "Luxembourg", "mean_load": 700, "rooftop_solar": 400},
+    # the whole of Denmark; only the west is synchronous with the continent,
+    # so the east's share (by population) falls away with its grid
+    "DK": {"name": "Denmark", "mean_load": 4_000, "rooftop_solar": 2_000},
+    "PL": {"name": "Poland", "mean_load": 19_000, "rooftop_solar": 12_000},
+    "CZ": {"name": "Czechia", "mean_load": 7_000, "rooftop_solar": 3_000},
 }
 VOLTAGE = {400: 380, 225: 220}
 # powerplantmatching technology or fuel -> eGon carrier
@@ -41,6 +58,7 @@ CARRIER = {
     "Reservoir": "reservoir",
     "Pumped Storage": "reservoir",
     "Onshore": "wind_onshore",
+    "Offshore": "wind_offshore",
     "PV": "solar",
 }
 FUEL = {
@@ -53,7 +71,7 @@ FUEL = {
     "Hard Coal": "coal",
     "Lignite": "lignite",
 }
-RENEWABLE = ["run_of_river", "wind_onshore", "solar", "solar_rooftop"]
+RENEWABLE = ["run_of_river", "wind_onshore", "wind_offshore", "solar", "solar_rooftop"]
 
 
 def read(name):
@@ -83,14 +101,30 @@ def split_circuits(lines):
     return rows.reset_index(drop=True)
 
 
-def population(code, buses):
-    """Each bus's share of the country's population: places to their nearest bus."""
+def population(code, buses, k=3):
+    """Each bus's share of the country's population: each place split over its
+    `k` nearest buses, by inverse distance, as a distribution grid shares a
+    city's load out among the substations around it."""
     pl = pd.read_csv(DATA / "geonames" / f"{code}.txt", sep="\t", header=None, low_memory=False,
                      usecols=[4, 5, 6, 7, 14], names=["y", "x", "cls", "code", "pop"])
     pl = pl[(pl.cls == "P") & (pl.code.str.match(r"^(PPL|PPLA\d?|PPLC)$")) & (pl["pop"] > 0)]
-    i, _ = nearest(buses, pl.x.values, pl.y.values)
-    share = pd.Series(pl["pop"].values, index=buses.index[i]).groupby(level=0).sum()
+    d = km(buses.x.values[None, :], buses.y.values[None, :], pl.x.values[:, None], pl.y.values[:, None])
+    k = min(k, len(buses))
+    idx = np.argsort(d, axis=1)[:, :k]
+    w = 1 / (np.take_along_axis(d, idx, axis=1) + 1.0)
+    w = w / w.sum(axis=1, keepdims=True) * pl["pop"].values[:, None]
+    share = pd.Series(w.ravel(), index=buses.index[idx.ravel()]).groupby(level=0).sum()
     return share / share.sum()
+
+
+def synchronous(bus, lines):
+    """The buses in the largest group joined by `lines` (bus0, bus1 frames)."""
+    ids = pd.Index(bus.index)
+    e = pd.concat([l[["bus0", "bus1"]] for l in lines])
+    e = e[e.bus0.isin(ids) & e.bus1.isin(ids)]
+    i, j = ids.get_indexer(e.bus0), ids.get_indexer(e.bus1)
+    _, label = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(len(ids),) * 2), directed=False)
+    return set(ids[label == np.bincount(label).argmax()])
 
 
 def add_countries(codes, bus, line, trafo, load, gen):
@@ -156,12 +190,25 @@ def add_countries(codes, bus, line, trafo, load, gen):
         "trafo_id": ID_BASE + np.arange(len(ot)), "bus0": ot.bus0.map(osm_id).values,
         "bus1": ot.bus1.map(osm_id).values, "x": UK / ot.s_nom.values, "s_nom": ot.s_nom.values,
     })
+    # only what is synchronous with the continent stays (not eastern Denmark)
+    on = synchronous(pd.concat([bus, new_bus]), [line, new_line, trafo, new_trafo])
+    off = new_bus.index[~new_bus.index.isin(on)]
+    if len(off):
+        print(f"  {len(off)} buses not synchronous with the continent left out "
+              f"({new_bus.loc[off].country.value_counts().to_dict()})")
+
     side = lambda b: country.get(b, "DE") if isinstance(b, str) else "DE"
     pair = kept_lines.apply(lambda r: "-".join(sorted([side(r.bus0), side(r.bus1)])), axis=1)
     pair = pair[pair.str[:2] != pair.str[3:]]
     print(f"from OSM for {', '.join(codes)}: {len(new_bus)} buses, {len(new_line)} circuits, "
           f"{len(new_trafo)} transformers; lines across borders {pair.value_counts().to_dict()}; "
           f"{len(other)} lines to other countries left out")
+
+    # load and plants go only to buses on two circuits or more, not to the
+    # end of a single line, which in reality is meshed by the lower voltage
+    # levels left out here
+    ends = pd.concat([new_line.bus0, new_line.bus1, new_trafo.bus0, new_trafo.bus1])
+    meshed = set(ends.value_counts().loc[lambda c: c >= 2].index)
 
     ts = np.load(DATA / "load_timeseries.npz")
     plants_all = pd.read_csv(DATA / "ppm" / "powerplants.csv")
@@ -174,8 +221,10 @@ def add_countries(codes, bus, line, trafo, load, gen):
         total = nodes.p.sum() * cfg["mean_load"] / egon_mean
         g = egon_gen[egon_gen.country == code]
         factor = (g.groupby("carrier").avail.sum() / g.groupby("carrier").p_nom.sum()).to_dict()
-        here = new_bus[new_bus.country == code]
+        here = new_bus[(new_bus.country == code) & new_bus.index.isin(meshed)]
         share = population(code, here)
+        lost = share[~share.index.isin(on)].sum()
+        share = share[share.index.isin(on)]
         new_load.append(pd.DataFrame({"bus": share.index, "carrier": "AC", "p": share.values * total, "country": code}))
 
         p = plants_all[(plants_all.Country == cfg["name"]) & (plants_all.DateOut.isna() | (plants_all.DateOut > YEAR))
@@ -183,20 +232,32 @@ def add_countries(codes, bus, line, trafo, load, gen):
         p = p.assign(carrier=p.Technology.map(CARRIER).fillna(p.Fueltype.map(FUEL)))
         p = p[p.carrier.notna() & (p.Capacity > 0)]
         i, _ = nearest(here, p.lon.values, p.lat.values)
-        plants = pd.DataFrame({"bus": here.index[i], "carrier": p.carrier.values, "p_nom": p.Capacity.values})
+        at = here.index[i]
+        ehv = here[here.v_nom == 380]
+        big = p.Capacity.values >= BIG_PLANT_MW
+        if len(ehv) and big.any():
+            j, _ = nearest(ehv, p.lon.values[big], p.lat.values[big])
+            at = at.values.copy()
+            at[big] = ehv.index[j]
+        plants = pd.DataFrame({"bus": at, "carrier": p.carrier.values, "p_nom": p.Capacity.values})
+        plants = plants[plants.bus.isin(on)]
         rooftop = pd.DataFrame({"bus": share.index, "carrier": "solar_rooftop", "p_nom": share.values * cfg["rooftop_solar"]})
         gc = pd.concat([plants, rooftop], ignore_index=True)
         f = gc.carrier.replace({"solar_rooftop": "solar"}).map(factor).fillna(0.0)
         gc["avail"] = np.where(gc.carrier.isin(RENEWABLE), gc.p_nom * f, gc.p_nom)
         gc["country"] = code
         new_gen.append(gc)
-        print(f"  {code}: load {total:.0f} MW over {len(share)} buses; {len(plants)} plants, "
-              f"{plants.p_nom.sum():.0f} MW, and {cfg['rooftop_solar']} MW rooftop solar")
+        print(f"  {code}: load {total * (1 - lost):.0f} MW over {len(share)} buses; {len(plants)} plants, "
+              f"{plants.p_nom.sum():.0f} MW, and {cfg['rooftop_solar'] * (1 - lost):.0f} MW rooftop solar"
+              + (f"; {lost:.0%} of the population in the part left out" if lost >= 0.005 else ""))
 
     new_load = pd.concat(new_load, ignore_index=True)
     new_load["load_id"] = -1 - np.arange(len(new_load))
     new_gen = pd.concat(new_gen, ignore_index=True)
     new_gen["generator_id"] = -1 - np.arange(len(new_gen))
+    new_bus = new_bus.drop(off)
+    new_line = new_line[~new_line.bus0.isin(off) & ~new_line.bus1.isin(off)]
+    new_trafo = new_trafo[~new_trafo.bus0.isin(off) & ~new_trafo.bus1.isin(off)]
     return (pd.concat([bus, new_bus]), pd.concat([line, new_line], ignore_index=True),
             pd.concat([trafo, new_trafo], ignore_index=True),
             pd.concat([load, new_load], ignore_index=True), pd.concat([gen, new_gen], ignore_index=True))

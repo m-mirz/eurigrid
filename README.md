@@ -5,8 +5,10 @@ Power flow cases of the European grid built from open data, as CGMES 3.0 for
 
 The first case is Germany's 220/380 kV grid with its neighbours as aggregated
 nodes, one hour, solved AC power flow included (SV profile). With
-`--countries AT,CH`, Austria's and Switzerland's 220/380 kV grids from
-OpenStreetMap take the place of their aggregated nodes.
+`--countries`, a neighbour's 220/380 kV grid from OpenStreetMap takes the
+place of its aggregated nodes; with all nine (AT, BE, CH, CZ, DK, FR, LU,
+NL, PL), the case is Germany with all its neighbours in detail: 2,880 buses,
+5,135 lines, 2,535 substations.
 
 ## Build
 
@@ -16,7 +18,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./run_all.sh de_ehv --min-kv 220        # out/de_ehv.m and out/de_ehv_cgmes/*.xml
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
-./run_all.sh de_at_ch --min-kv 220 --countries AT,CH
+./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -56,23 +58,31 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   and 1,721; each step moves voltages by at most 0.002 p.u. and angles by
   0.5°.
 
-## Austria and Switzerland (`--countries`)
+## Neighbours in detail (`--countries`)
 
 - Grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025, version 0.7);
   400 kV taken as 380 kV and 225 kV as 220 kV; each line's circuits as lines
   of their own; transformers at u_k = 12 % on their rating.
-- Borders: lines between the countries modelled in detail are kept (AT-CH);
-  a line to Germany is joined to the nearest eGon bus of its voltage (8 from
-  Austria, 10 from Switzerland); lines to other countries (CZ, FR, HU, IT,
-  SI) are left out, so each country balances on its own, and the few Swiss
-  220 kV parts held only by those fall away.
-- Load: eGon's for the hour, scaled to today's yearly mean (Austria about
-  7.3 GW, Switzerland 6.7 GW), spread by the population of the places
-  nearest each bus.
+- Borders: lines between the countries modelled in detail are kept; a line
+  to Germany is joined to the nearest eGon bus of its voltage; lines to
+  other countries (with all nine: ES, HU, IT, LT, SE, SI, SK, UA) are left
+  out, so each country balances on its own, and the few 220 kV parts held
+  only by those fall away.
+- Only what is synchronous with the continent stays: eastern Denmark
+  (Zealand, linked by DC only) is left out, with its share of Denmark's load
+  by population (about half).
+- Load: eGon's for the hour, scaled to today's yearly mean, spread by
+  population: each place over its three nearest buses, by inverse distance.
 - Generation: power plants in operation from powerplantmatching, at their
-  nearest bus; rooftop solar (7 GW and 6 GW) spread like the load. The
-  yearly means and rooftop figures are approximate (`COUNTRIES` in
-  `countries.py`).
+  nearest bus, or the nearest 380 kV bus from 400 MW; rooftop solar spread
+  like the load.
+- Load and generation go only to buses on two circuits or more: the end of a
+  single line is in reality meshed by the 110/150 kV grid left out here.
+- The yearly means and rooftop solar per country are approximate
+  (`COUNTRIES` in `countries.py`).
+- With all nine, 4 lines run above their rating, from 101 to 164 %: the
+  220 kV cables from Belgium's offshore wind (OSM's default rating), one in
+  Warsaw and one in Germany near the Dutch border.
 
 ## Data and licences
 
@@ -81,5 +91,5 @@ The code is under the Apache License 2.0. The grid data comes from the
 from OpenStreetMap: cases built from it are derived databases under the
 [ODbL](https://opendatacommons.org/licenses/odbl/) (© OpenStreetMap
 contributors), which is why `data/` and `out/` are not in this repository.
-The Austrian and Swiss grids also use PyPSA-Eur's OSM network (ODbL), powerplantmatching
+The neighbours' grids also use PyPSA-Eur's OSM network (ODbL), powerplantmatching
 and GeoNames (CC BY 4.0).
