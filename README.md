@@ -8,7 +8,8 @@ nodes, one hour, solved AC power flow included (SV profile). With
 `--countries`, a neighbour's 220/380 kV grid from OpenStreetMap takes the
 place of its aggregated nodes; with all nine (AT, BE, CH, CZ, DK, FR, LU,
 NL, PL), the case is Germany with all its neighbours in detail: 2,880 buses,
-5,135 lines, 2,535 substations.
+5,137 lines. Spain, Portugal and Italy can be added too (ES, PT, IT): with
+all twelve, 4,669 buses, 8,206 lines, 4,152 substations.
 
 ## Build
 
@@ -19,6 +20,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
 ./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
+./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -70,9 +72,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   only by those fall away.
 - Only what is synchronous with the continent stays: eastern Denmark
   (Zealand, linked by DC only) is left out, with its share of Denmark's load
-  by population (about half).
+  by population (about half); so are Sardinia and the Balearic Islands
+  (about 3 % of Italy and Spain). Sicily, on AC cables, stays.
 - Load: eGon's for the hour, scaled to today's yearly mean, spread by
   population: each place over its three nearest buses, by inverse distance.
+  eGon has no node for Spain, Portugal and Italy: for these the hour's load
+  (against its yearly mean) and the availability of wind, solar and
+  run-of-river are France's (`"like"` in `COUNTRIES`).
 - Generation: power plants in operation from powerplantmatching, at their
   nearest bus, or the nearest 380 kV bus from 400 MW; rooftop solar spread
   like the load.
@@ -82,7 +88,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   (`COUNTRIES` in `countries.py`).
 - With all nine, 4 lines run above their rating, from 101 to 164 %: the
   220 kV cables from Belgium's offshore wind (OSM's default rating), one in
-  Warsaw and one in Germany near the Dutch border.
+  Warsaw and one in Germany near the Dutch border. With all twelve, 4 more:
+  three 220 kV lines in Rome (109 to 145 %) and one in Madrid (193 %), where
+  OSM likely misses circuits (underground cables). The lowest voltage,
+  0.92 p.u., is around Palermo.
 
 ## Data and licences
 

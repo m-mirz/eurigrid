@@ -17,7 +17,8 @@ Simplifications:
   BIG_PLANT_MW on
 - a country's load for the hour is eGon's for its aggregated node, scaled to
   today's yearly mean (COUNTRIES); the availability of its wind, solar and
-  run-of-river is eGon's too
+  run-of-river is eGon's too; for a country eGon has no node for, both come
+  from the node of the country named in "like"
 - lines between two countries modelled in detail are kept; a line to Germany
   ends at the nearest eGon bus of its voltage; lines to any other country
   are left out, and so is any part not synchronous with the continent
@@ -27,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -50,6 +52,11 @@ COUNTRIES = {
     "DK": {"name": "Denmark", "mean_load": 4_000, "rooftop_solar": 2_000},
     "PL": {"name": "Poland", "mean_load": 19_000, "rooftop_solar": 12_000},
     "CZ": {"name": "Czechia", "mean_load": 7_000, "rooftop_solar": 3_000},
+    # eGon has no node for these: the hour's load (against its yearly mean)
+    # and renewable availability are taken from the country in "like"
+    "ES": {"name": "Spain", "mean_load": 28_000, "rooftop_solar": 8_000, "like": "FR"},
+    "PT": {"name": "Portugal", "mean_load": 5_800, "rooftop_solar": 2_000, "like": "FR"},
+    "IT": {"name": "Italy", "mean_load": 35_000, "rooftop_solar": 15_000, "like": "FR"},
 }
 VOLTAGE = {400: 380, 225: 220}
 # powerplantmatching technology or fuel -> eGon carrier
@@ -83,10 +90,15 @@ def km(x0, y0, x1, y1):
     return np.hypot((x0 - x1) * k, y0 - y1) * 111.2
 
 
-def nearest(xy, x, y):
-    """Positions in xy (with x, y) of the rows nearest each (x, y), and how far."""
-    d = km(xy.x.values[None, :], xy.y.values[None, :], np.asarray(x)[:, None], np.asarray(y)[:, None])
-    return d.argmin(axis=1), d.min(axis=1)
+def plane(x, y):
+    """Longitude, latitude to km on a plane, near enough over a country."""
+    return np.column_stack([np.asarray(x) * np.cos(np.radians(47.5)), np.asarray(y)]) * 111.2
+
+
+def nearest(xy, x, y, k=1):
+    """Positions in xy (with x, y) of the `k` rows nearest each (x, y), and how far."""
+    d, i = cKDTree(plane(xy.x.values, xy.y.values)).query(plane(x, y), k=min(k, len(xy)))
+    return i, d
 
 
 def split_circuits(lines):
@@ -108,10 +120,9 @@ def population(code, buses, k=3):
     pl = pd.read_csv(DATA / "geonames" / f"{code}.txt", sep="\t", header=None, low_memory=False,
                      usecols=[4, 5, 6, 7, 14], names=["y", "x", "cls", "code", "pop"])
     pl = pl[(pl.cls == "P") & (pl.code.str.match(r"^(PPL|PPLA\d?|PPLC)$")) & (pl["pop"] > 0)]
-    d = km(buses.x.values[None, :], buses.y.values[None, :], pl.x.values[:, None], pl.y.values[:, None])
-    k = min(k, len(buses))
-    idx = np.argsort(d, axis=1)[:, :k]
-    w = 1 / (np.take_along_axis(d, idx, axis=1) + 1.0)
+    idx, d = nearest(buses, pl.x.values, pl.y.values, k)
+    idx, d = idx.reshape(len(pl), -1), d.reshape(len(pl), -1)
+    w = 1 / (d + 1.0)
     w = w / w.sum(axis=1, keepdims=True) * pl["pop"].values[:, None]
     share = pd.Series(w.ravel(), index=buses.index[idx.ravel()]).groupby(level=0).sum()
     return share / share.sum()
@@ -152,9 +163,8 @@ def add_countries(codes, bus, line, trafo, load, gen):
     other = ol[(c0.isin(codes) | c1.isin(codes)) & ~ol.index.isin(inner.index) & ~ol.index.isin(border.index)]
 
     # eGon's own nodes for these countries go, with what hangs on them
+    load0, gen0 = load, gen
     egon_nodes = bus.index[bus.country.isin(codes)]
-    egon_load = load[load.bus.isin(egon_nodes)]
-    egon_gen = gen[gen.bus.isin(egon_nodes)]
     bus = bus.drop(egon_nodes)
     line = line[~line.bus0.isin(egon_nodes) & ~line.bus1.isin(egon_nodes)]
     trafo = trafo[~trafo.bus0.isin(egon_nodes) & ~trafo.bus1.isin(egon_nodes)]
@@ -215,11 +225,12 @@ def add_countries(codes, bus, line, trafo, load, gen):
     new_load, new_gen = [], []
     for code in codes:
         cfg = COUNTRIES[code]
-        nodes = egon_load[egon_load.country == code]
+        src = cfg.get("like", code)
+        nodes = load0[load0.country == src]
         # eGon's load in 2035 for the hour, scaled so that its yearly mean is today's
         egon_mean = ts["values"][np.isin(ts["ids"], nodes.load_id)].sum(axis=0).mean()
         total = nodes.p.sum() * cfg["mean_load"] / egon_mean
-        g = egon_gen[egon_gen.country == code]
+        g = gen0[gen0.country == src]
         factor = (g.groupby("carrier").avail.sum() / g.groupby("carrier").p_nom.sum()).to_dict()
         here = new_bus[(new_bus.country == code) & new_bus.index.isin(meshed)]
         share = population(code, here)

@@ -181,8 +181,10 @@ def join_close_buses(bus, line, trafo, load, gen, km):
     g = sp.coo_matrix((np.ones(len(r)), (r, c)), shape=(len(bus),) * 2)
     _, lab = connected_components(g, directed=False)
     degree = pd.concat([line.bus0, line.bus1]).value_counts().reindex(bus.index, fill_value=0)
-    rep = (pd.DataFrame({"lab": lab, "deg": degree.values}, index=bus.index)
-           .sort_values("deg", ascending=False).groupby("lab").head(1))
+    # most lines first; on a tie the lower id, so the choice does not depend
+    # on what else is in the tables
+    rep = (pd.DataFrame({"lab": lab, "deg": degree.values, "id": bus.index}, index=bus.index)
+           .sort_values(["deg", "id"], ascending=[False, True]).groupby("lab").head(1))
     rep_of = pd.Series(rep.index, index=rep.lab.values)
     to = pd.Series(rep_of[lab].values, index=bus.index)
     line = line.assign(bus0=to[line.bus0].values, bus1=to[line.bus1].values)
