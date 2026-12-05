@@ -1,0 +1,202 @@
+"""Countries' 220/380 kV grids from OpenStreetMap, in place of eGon's
+aggregated nodes for them.
+
+Sources (see fetch_countries.py):
+- grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025), Zenodo 18619025
+- power plants: powerplantmatching (PyPSA), those in operation
+- population: GeoNames populated places, to spread load and rooftop solar
+
+Simplifications:
+- 400 kV is taken as 380 kV, 225 kV as 220 kV; each OSM line row's circuits
+  become lines of their own (n circuits: n times the impedance, a 1/n of
+  charging and rating)
+- transformers get u_k = 12 % on their rating, as OSM gives no impedance
+- a country's load for the hour is eGon's for its aggregated node, scaled to
+  today's yearly mean (COUNTRIES); the availability of its wind, solar and
+  run-of-river is eGon's too
+- lines between two countries modelled in detail are kept; a line to Germany
+  ends at the nearest eGon bus of its voltage; lines to any other country
+  are left out
+"""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+DATA = Path(__file__).parent / "data"
+ID_BASE = 900_000  # bus, line and transformer ids, clear of eGon's
+UK = 0.12
+JOIN_KM = 25.0  # a border line's German end must be this close to an eGon bus
+YEAR = 2025
+# Per country: name in powerplantmatching, yearly mean load (MW) and rooftop
+# solar (MW) today; both approximate
+COUNTRIES = {
+    "AT": {"name": "Austria", "mean_load": 7_300, "rooftop_solar": 7_000},
+    "CH": {"name": "Switzerland", "mean_load": 6_700, "rooftop_solar": 6_000},
+}
+VOLTAGE = {400: 380, 225: 220}
+# powerplantmatching technology or fuel -> eGon carrier
+CARRIER = {
+    "Run-Of-River": "run_of_river",
+    "Reservoir": "reservoir",
+    "Pumped Storage": "reservoir",
+    "Onshore": "wind_onshore",
+    "PV": "solar",
+}
+FUEL = {
+    "Natural Gas": "central_gas_CHP",
+    "Nuclear": "nuclear",
+    "Solid Biomass": "biomass",
+    "Biogas": "biomass",
+    "Waste": "others",
+    "Oil": "oil",
+    "Hard Coal": "coal",
+    "Lignite": "lignite",
+}
+RENEWABLE = ["run_of_river", "wind_onshore", "solar", "solar_rooftop"]
+
+
+def read(name):
+    return pd.read_csv(DATA / "osm-eur" / f"{name}.csv", quotechar="'")
+
+
+def km(x0, y0, x1, y1):
+    k = np.cos(np.radians(47.5))
+    return np.hypot((x0 - x1) * k, y0 - y1) * 111.2
+
+
+def nearest(xy, x, y):
+    """Positions in xy (with x, y) of the rows nearest each (x, y), and how far."""
+    d = km(xy.x.values[None, :], xy.y.values[None, :], np.asarray(x)[:, None], np.asarray(y)[:, None])
+    return d.argmin(axis=1), d.min(axis=1)
+
+
+def split_circuits(lines):
+    """One row per circuit."""
+    n = lines.circuits.clip(lower=1).astype(int)
+    rows = lines.loc[lines.index.repeat(n)].copy()
+    k = n.loc[rows.index].values
+    rows["r"] *= k
+    rows["x"] *= k
+    rows["b"] /= k
+    rows["s_nom"] /= k
+    return rows.reset_index(drop=True)
+
+
+def population(code, buses):
+    """Each bus's share of the country's population: places to their nearest bus."""
+    pl = pd.read_csv(DATA / "geonames" / f"{code}.txt", sep="\t", header=None, low_memory=False,
+                     usecols=[4, 5, 6, 7, 14], names=["y", "x", "cls", "code", "pop"])
+    pl = pl[(pl.cls == "P") & (pl.code.str.match(r"^(PPL|PPLA\d?|PPLC)$")) & (pl["pop"] > 0)]
+    i, _ = nearest(buses, pl.x.values, pl.y.values)
+    share = pd.Series(pl["pop"].values, index=buses.index[i]).groupby(level=0).sum()
+    return share / share.sum()
+
+
+def add_countries(codes, bus, line, trafo, load, gen):
+    """Replace eGon's nodes for `codes` with their OSM grids; return the tables
+    in eGon's form."""
+    codes = list(codes)
+    ob = read("buses")
+    ob = ob[(ob.dc == "f") & (ob.under_construction == "f")]
+    ob["voltage"] = ob.voltage.replace(VOLTAGE)
+    obi = ob.set_index("bus_id")
+    country = obi.country
+    mine = ob[ob.country.isin(codes)].reset_index(drop=True)
+    osm_id = dict(zip(mine.bus_id, ID_BASE + mine.index.values))
+    new_bus = pd.DataFrame({
+        "v_nom": mine.voltage.values.astype(float), "carrier": "AC", "x": mine.x.values,
+        "y": mine.y.values, "country": mine.country.values,
+    }, index=pd.Index(list(osm_id.values()), name="bus_id"))
+
+    ol = read("lines")
+    ol = ol[ol.under_construction == "f"]
+    ol["voltage"] = ol.voltage.replace(VOLTAGE)
+    c0, c1 = ol.bus0.map(country), ol.bus1.map(country)
+    inner = ol[c0.isin(codes) & c1.isin(codes)]
+    border = ol[(c0.isin(codes) & (c1 == "DE")) | ((c0 == "DE") & c1.isin(codes))].copy()
+    other = ol[(c0.isin(codes) | c1.isin(codes)) & ~ol.index.isin(inner.index) & ~ol.index.isin(border.index)]
+
+    # eGon's own nodes for these countries go, with what hangs on them
+    egon_nodes = bus.index[bus.country.isin(codes)]
+    egon_load = load[load.bus.isin(egon_nodes)]
+    egon_gen = gen[gen.bus.isin(egon_nodes)]
+    bus = bus.drop(egon_nodes)
+    line = line[~line.bus0.isin(egon_nodes) & ~line.bus1.isin(egon_nodes)]
+    trafo = trafo[~trafo.bus0.isin(egon_nodes) & ~trafo.bus1.isin(egon_nodes)]
+    load = load[~load.bus.isin(egon_nodes)]
+    gen = gen[~gen.bus.isin(egon_nodes)]
+
+    # a border line's German end: the nearest eGon bus of its voltage
+    kept = []
+    for idx, l in border.iterrows():
+        end = "bus0" if country[l.bus0] == "DE" else "bus1"
+        cand = bus[(bus.country == "DE") & (bus.v_nom == l.voltage)]
+        i, d = nearest(cand, [obi.x[l[end]]], [obi.y[l[end]]])
+        if d[0] > JOIN_KM:
+            print(f"  border line {l.line_id}: no eGon bus within {JOIN_KM} km, left out")
+            continue
+        border.loc[idx, end] = cand.index[i[0]]
+        kept.append(idx)
+    border = border.loc[kept]
+
+    kept_lines = pd.concat([inner, border])
+    lines = split_circuits(kept_lines)
+    new_line = pd.DataFrame({
+        "line_id": ID_BASE + np.arange(len(lines)),
+        "bus0": lines.bus0.map(lambda b: osm_id.get(b, b)).astype(int).values,
+        "bus1": lines.bus1.map(lambda b: osm_id.get(b, b)).astype(int).values,
+        "r": lines.r.values, "x": lines.x.values, "b": lines.b.values, "s_nom": lines.s_nom.values,
+        "length": lines.length.values / 1000, "v_nom": lines.voltage.values.astype(float), "carrier": "AC",
+    })
+    ot = read("transformers")
+    ot = ot[ot.bus0.isin(osm_id) & ot.bus1.isin(osm_id)]
+    ot = ot[ot.bus0.map(obi.voltage) != ot.bus1.map(obi.voltage)]
+    new_trafo = pd.DataFrame({
+        "trafo_id": ID_BASE + np.arange(len(ot)), "bus0": ot.bus0.map(osm_id).values,
+        "bus1": ot.bus1.map(osm_id).values, "x": UK / ot.s_nom.values, "s_nom": ot.s_nom.values,
+    })
+    side = lambda b: country.get(b, "DE") if isinstance(b, str) else "DE"
+    pair = kept_lines.apply(lambda r: "-".join(sorted([side(r.bus0), side(r.bus1)])), axis=1)
+    pair = pair[pair.str[:2] != pair.str[3:]]
+    print(f"from OSM for {', '.join(codes)}: {len(new_bus)} buses, {len(new_line)} circuits, "
+          f"{len(new_trafo)} transformers; lines across borders {pair.value_counts().to_dict()}; "
+          f"{len(other)} lines to other countries left out")
+
+    ts = np.load(DATA / "load_timeseries.npz")
+    plants_all = pd.read_csv(DATA / "ppm" / "powerplants.csv")
+    new_load, new_gen = [], []
+    for code in codes:
+        cfg = COUNTRIES[code]
+        nodes = egon_load[egon_load.country == code]
+        # eGon's load in 2035 for the hour, scaled so that its yearly mean is today's
+        egon_mean = ts["values"][np.isin(ts["ids"], nodes.load_id)].sum(axis=0).mean()
+        total = nodes.p.sum() * cfg["mean_load"] / egon_mean
+        g = egon_gen[egon_gen.country == code]
+        factor = (g.groupby("carrier").avail.sum() / g.groupby("carrier").p_nom.sum()).to_dict()
+        here = new_bus[new_bus.country == code]
+        share = population(code, here)
+        new_load.append(pd.DataFrame({"bus": share.index, "carrier": "AC", "p": share.values * total, "country": code}))
+
+        p = plants_all[(plants_all.Country == cfg["name"]) & (plants_all.DateOut.isna() | (plants_all.DateOut > YEAR))
+                       & (plants_all.DateIn.isna() | (plants_all.DateIn <= YEAR))]
+        p = p.assign(carrier=p.Technology.map(CARRIER).fillna(p.Fueltype.map(FUEL)))
+        p = p[p.carrier.notna() & (p.Capacity > 0)]
+        i, _ = nearest(here, p.lon.values, p.lat.values)
+        plants = pd.DataFrame({"bus": here.index[i], "carrier": p.carrier.values, "p_nom": p.Capacity.values})
+        rooftop = pd.DataFrame({"bus": share.index, "carrier": "solar_rooftop", "p_nom": share.values * cfg["rooftop_solar"]})
+        gc = pd.concat([plants, rooftop], ignore_index=True)
+        f = gc.carrier.replace({"solar_rooftop": "solar"}).map(factor).fillna(0.0)
+        gc["avail"] = np.where(gc.carrier.isin(RENEWABLE), gc.p_nom * f, gc.p_nom)
+        gc["country"] = code
+        new_gen.append(gc)
+        print(f"  {code}: load {total:.0f} MW over {len(share)} buses; {len(plants)} plants, "
+              f"{plants.p_nom.sum():.0f} MW, and {cfg['rooftop_solar']} MW rooftop solar")
+
+    new_load = pd.concat(new_load, ignore_index=True)
+    new_load["load_id"] = -1 - np.arange(len(new_load))
+    new_gen = pd.concat(new_gen, ignore_index=True)
+    new_gen["generator_id"] = -1 - np.arange(len(new_gen))
+    return (pd.concat([bus, new_bus]), pd.concat([line, new_line], ignore_index=True),
+            pd.concat([trafo, new_trafo], ignore_index=True),
+            pd.concat([load, new_load], ignore_index=True), pd.concat([gen, new_gen], ignore_index=True))

@@ -1,18 +1,21 @@
-"""Download what austria.py needs into data/:
+"""Download what countries.py needs into data/:
 
 - osm-eur/: PyPSA-Eur's prebuilt OSM network, version 0.7 (Zenodo 18619025, ODbL)
 - ppm/powerplants.csv: powerplantmatching's power plant list (PyPSA)
-- geonames/AT.txt: GeoNames places in Austria (CC BY 4.0)
+- geonames/<code>.txt: GeoNames places in each country of countries.COUNTRIES
+  (CC BY 4.0)
 """
 import io
 import urllib.request
 import zipfile
 from pathlib import Path
 
+from countries import COUNTRIES
+
 DATA = Path(__file__).parent / "data"
 ZENODO = "https://zenodo.org/api/records/18619025/files/{}/content"
 PPM = "https://raw.githubusercontent.com/PyPSA/powerplantmatching/master/powerplants.csv"
-GEONAMES = "https://download.geonames.org/export/dump/AT.zip"
+GEONAMES = "https://download.geonames.org/export/dump/{}.zip"
 
 
 def get(url):
@@ -32,13 +35,13 @@ def main():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(get(PPM))
         print(dest)
-    dest = DATA / "geonames" / "AT.txt"
-    if not dest.exists():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(io.BytesIO(get(GEONAMES))) as z:
-            dest.write_bytes(z.read("AT.txt"))
-        print(dest)
-
+    for code in COUNTRIES:
+        dest = DATA / "geonames" / f"{code}.txt"
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(io.BytesIO(get(GEONAMES.format(code)))) as z:
+                dest.write_bytes(z.read(f"{code}.txt"))
+            print(dest)
 
 if __name__ == "__main__":
     main()
