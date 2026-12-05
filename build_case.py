@@ -1,0 +1,378 @@
+"""Build a solvable AC power flow case of the German 110-380 kV grid.
+
+Source: eGon2035 eTraGo grid (open_eGo, OSM-based via osmTGmod), from the
+Open Energy Platform (see fetch_egon.py). Simplifications:
+
+- one snapshot hour; loads from the eGon time series, cos phi fixed
+- German wind and PV scaled to about today's capacity (eGon2035 has 2035's)
+- renewables at their availability for that hour, curtailed uniformly when
+  they exceed the load; all other generation (biomass, hydro, gas CHP/OCGT
+  links, ...) dispatched pro rata to capacity to close the balance
+- each neighbouring country is one aggregated node per voltage level,
+  balanced on its own (no net exchange); HVDC links are left out; lines
+  between foreign nodes lose their charging
+- --min-kv 220 folds the 110 kV level into the 220/380 kV substations
+- transformer reactances: eGon stores u_k / s_nom (1 MVA base); we use u_k
+  on the transformer's rating, plus a small resistance
+- buses with at least PV_MIN_MW of controllable capacity hold their voltage
+
+Writes out/<name>.m (MATPOWER, with the solved voltages) and out/<name>.json
+(pandapower), plus out/<name>_buses.csv with coordinates for the GL profile.
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandapower as pp
+import pandas as pd
+import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
+
+DATA = Path(__file__).parent / "data"
+OUT = Path(__file__).parent / "out"
+
+RENEWABLE = {"solar", "solar_rooftop", "wind_onshore", "wind_offshore", "run_of_river"}
+COS_PHI_LOAD = 0.97
+PV_MIN_MW = 100.0
+Q_RANGE = 0.5  # q limits as share of controllable capacity
+V_SET = {110: 1.03, 220: 1.03, 380: 1.03}  # one level: stiff transformers make setpoint gaps fight
+TRAFO_VKR = 0.3  # percent
+TOLERANCE_MVA = 1e-4  # pandapower's 1e-8 is below round-off for the shortest lines
+# German capacity in MW, about the end of 2024 (approximate; check against
+# SMARD / Bundesnetzagentur). eGon2035 assumes far more, and its offshore wind
+# would need HVDC corridors the AC data does not have.
+DE_CAPACITY_TODAY = {
+    "wind_offshore": 9_200,
+    "wind_onshore": 63_500,
+    ("solar", "solar_rooftop"): 99_000,
+}
+
+
+def read(name):
+    return pd.read_json(DATA / f"{name}.json")
+
+
+def timeseries(name):
+    z = np.load(DATA / f"{name}.npz")
+    return pd.DataFrame(z["values"], index=z["ids"])
+
+
+def main_island(buses, edges):
+    idx = pd.Series(np.arange(len(buses)), index=buses.index)
+    r, c = idx[edges.bus0].values, idx[edges.bus1].values
+    g = sp.coo_matrix((np.ones(len(r)), (r, c)), shape=(len(buses),) * 2)
+    _, lab = connected_components(g, directed=False)
+    return buses.index[lab == np.bincount(lab).argmax()]
+
+
+def load_inputs(hour):
+    bus = read("bus").set_index("bus_id")
+    bus = bus[bus.carrier == "AC"]
+    line = read("line")
+    trafo = read("transformer")
+    keep = main_island(bus, pd.concat([line, trafo])[["bus0", "bus1"]])
+    bus = bus.loc[keep]
+    line = line[line.bus0.isin(keep) & line.bus1.isin(keep)]
+    trafo = trafo[trafo.bus0.isin(keep) & trafo.bus1.isin(keep)]
+
+    load = read("load")
+    load = load[load.bus.isin(keep) & (load.carrier == "AC")].copy()
+    lts = timeseries("load_timeseries")
+    load["p"] = lts[hour].reindex(load.load_id).fillna(0.0).values
+
+    gen = read("generator")
+    gen = gen[gen.bus.isin(keep)][["generator_id", "bus", "carrier", "p_nom"]].copy()
+    gts = timeseries("generator_timeseries")
+    avail = gts[hour].reindex(gen.generator_id)
+    gen["avail"] = np.where(
+        gen.carrier.isin(RENEWABLE), avail.fillna(0.0).values * gen.p_nom, gen.p_nom
+    )
+    # gas plants are links from the gas network into the AC bus
+    link = read("link")
+    link = link[link.bus1.isin(keep) & ~link.bus0.isin(keep) & (link.p_nom > 0)]
+    link = link[link.carrier.isin(["OCGT", "central_gas_CHP", "industrial_gas_CHP"])]
+    gas = pd.DataFrame({
+        "generator_id": -link.link_id.values,
+        "bus": link.bus1.values,
+        "carrier": link.carrier.values,
+        "p_nom": (link.p_nom * link.efficiency).values,
+    })
+    gas["avail"] = gas.p_nom
+    gen = pd.concat([gen, gas], ignore_index=True)
+    gen = gen[gen.p_nom > 0]
+    gen["country"] = gen.bus.map(bus.country)
+    load["country"] = load.bus.map(bus.country)
+    for carriers, mw in DE_CAPACITY_TODAY.items():
+        carriers = [carriers] if isinstance(carriers, str) else list(carriers)
+        m = (gen.country == "DE") & gen.carrier.isin(carriers)
+        f = mw / gen.loc[m, "p_nom"].sum()
+        gen.loc[m, ["p_nom", "avail"]] *= f
+        print(f"DE {'+'.join(carriers)} scaled by {f:.2f} to {mw} MW")
+    return bus, line, trafo, load, gen
+
+
+def fold_low_voltage(bus, line, trafo, load, gen, min_kv):
+    """Drop buses below min_kv: each connected low-voltage area's loads and
+    generators move to the high-voltage ends of its transformers, split by
+    transformer rating."""
+    low = bus.index[bus.v_nom < min_kv]
+    if len(low) == 0:
+        return bus, line, trafo, load, gen
+    low_lines = line[line.bus0.isin(low)]
+    idx = pd.Series(np.arange(len(low)), index=low)
+    r, c = idx[low_lines.bus0].values, idx[low_lines.bus1].values
+    g = sp.coo_matrix((np.ones(len(r)), (r, c)), shape=(len(low),) * 2)
+    _, area = connected_components(g, directed=False)
+    area = pd.Series(area, index=low)
+
+    t = trafo.copy()
+    t["lv"] = np.where(t.bus0.isin(low), t.bus0, t.bus1)
+    t["hv"] = np.where(t.bus0.isin(low), t.bus1, t.bus0)
+    t = t[t.lv.isin(low) & ~t.hv.isin(low)]
+    t["area"] = area[t.lv].values
+    w = t.groupby(["area", "hv"]).s_nom.sum()
+    w = (w / w.groupby(level="area").transform("sum")).rename("w").reset_index()
+
+    def move(df, scaled):
+        on_low = df.bus.isin(low)
+        df_low = df[on_low].assign(area=area[df.bus[on_low]].values)
+        lost = (~df_low.area.isin(w.area)).sum()
+        moved = df_low.merge(w, on="area")
+        for col in scaled:
+            moved[col] = moved[col] * moved.w
+        moved["bus"] = moved.hv
+        return pd.concat([df[~on_low], moved[df.columns]], ignore_index=True), lost
+
+    load, lost_l = move(load, ["p"])
+    gen, lost_g = move(gen, ["p_nom", "avail"])
+    print(f"folded {len(low)} buses below {min_kv} kV into {w.hv.nunique()} substations "
+          f"({area.nunique()} areas; {lost_l} loads, {lost_g} generators in areas without a transformer dropped)")
+    keep = bus.index[bus.v_nom >= min_kv]
+    line = line[line.bus0.isin(keep)]
+    trafo = trafo[trafo.bus0.isin(keep) & trafo.bus1.isin(keep)]
+    # parts held together only by the folded level fall away
+    main = main_island(bus.loc[keep], pd.concat([line, trafo])[["bus0", "bus1"]])
+    dropped = load[~load.bus.isin(main)].p.sum()
+    print(f"  {len(keep) - len(main)} buses cut off by the fold dropped, with {dropped:.0f} MW of load")
+    return (bus.loc[main], line[line.bus0.isin(main)],
+            trafo[trafo.bus0.isin(main) & trafo.bus1.isin(main)],
+            load[load.bus.isin(main)], gen[gen.bus.isin(main)])
+
+
+def dispatch(load, gen):
+    """Set gen.p: renewables first, then the rest pro rata, per country."""
+    gen["p"] = 0.0
+    for country in sorted(set(load.country) - set(gen.country)):
+        demand = load.loc[load.country == country, "p"].sum()
+        print(f"{country}: load {demand:8.0f} MW  no generation: the slack covers it")
+    for country, g in gen.groupby("country"):
+        demand = load.loc[load.country == country, "p"].sum()
+        ren = g.carrier.isin(RENEWABLE)
+        ren_avail = g.loc[ren, "avail"].sum()
+        ren_share = min(1.0, demand / ren_avail) if ren_avail > 0 else 0.0
+        gen.loc[g.index[ren], "p"] = g.loc[ren, "avail"] * ren_share
+        rest = demand - ren_avail * ren_share
+        ctl = g.loc[~ren, "p_nom"].sum()
+        if rest > 0 and ctl > 0:
+            gen.loc[g.index[~ren], "p"] = g.loc[~ren, "p_nom"] * min(1.0, rest / ctl)
+        print(f"{country}: load {demand:8.0f} MW  renewables {ren_avail * ren_share:8.0f}"
+              f" of {ren_avail:8.0f}  other {max(rest, 0):8.0f} of {ctl:8.0f}")
+
+
+def build(bus, line, trafo, load, gen):
+    kv = sorted(bus.v_nom.unique().astype(int))
+    net = pp.create_empty_network(name=f"Germany {kv[0]}-{kv[-1]} kV (eGon2035 grid)", f_hz=50.0)
+    pbus = {}
+    for bid, b in bus.iterrows():
+        pbus[bid] = pp.create_bus(
+            net, vn_kv=b.v_nom, name=f"{b.country} {bid} {int(b.v_nom)}",
+            geodata=(b.x, b.y), zone=b.country, index=int(bid),
+        )
+    abroad = bus.country != "DE"
+    for _, l in line.iterrows():
+        km = max(l.length, 0.01)
+        # lines between aggregated foreign nodes are equivalents hundreds of
+        # km long; their charging (GVar) would swamp the case
+        b = 0.0 if abroad[l.bus0] and abroad[l.bus1] else l.b
+        pp.create_line_from_parameters(
+            net, pbus[l.bus0], pbus[l.bus1], length_km=km,
+            r_ohm_per_km=l.r / km, x_ohm_per_km=l.x / km,
+            c_nf_per_km=b / (2 * np.pi * 50) * 1e9 / km,
+            max_i_ka=l.s_nom / (np.sqrt(3) * l.v_nom),
+            name=f"line {l.line_id}", index=int(l.line_id),
+        )
+    for _, t in trafo.iterrows():
+        hv, lv = (t.bus0, t.bus1) if bus.v_nom[t.bus0] >= bus.v_nom[t.bus1] else (t.bus1, t.bus0)
+        vk = t.x * t.s_nom * 100
+        pp.create_transformer_from_parameters(
+            net, pbus[hv], pbus[lv], sn_mva=t.s_nom,
+            vn_hv_kv=bus.v_nom[hv], vn_lv_kv=bus.v_nom[lv],
+            vk_percent=vk, vkr_percent=TRAFO_VKR, pfe_kw=0.0, i0_percent=0.0,
+            name=f"trafo {t.trafo_id}", index=int(t.trafo_id),
+        )
+    tan_phi = np.tan(np.arccos(COS_PHI_LOAD))
+    for b, p in load.groupby("bus").p.sum().items():
+        pp.create_load(net, pbus[b], p_mw=p, q_mvar=p * tan_phi, name=f"load {b}")
+
+    # one machine per bus and kind: controllable buses hold voltage
+    ren = gen.carrier.isin(RENEWABLE)
+    ctl_cap = gen[~ren].groupby("bus").p_nom.sum()
+    pv_buses = set(ctl_cap[ctl_cap >= PV_MIN_MW].index)
+    for b, g in gen.groupby("bus"):
+        name = ", ".join(sorted(g.carrier.unique()))
+        p = g.p.sum()
+        if b in pv_buses:
+            # foreign nodes stand for a whole country: wide reactive range
+            q = g.p_nom.sum() if bus.country[b] != "DE" else Q_RANGE * ctl_cap[b]
+            pp.create_gen(
+                net, pbus[b], p_mw=p, vm_pu=V_SET[int(bus.v_nom[b])],
+                sn_mva=g.p_nom.sum(), max_q_mvar=q, min_q_mvar=-q,
+                max_p_mw=g.p_nom.sum(), min_p_mw=0.0, name=name,
+            )
+        elif p > 0:
+            pp.create_sgen(net, pbus[b], p_mw=p, q_mvar=0.0, sn_mva=g.p_nom.sum(), name=name)
+
+    # slack: the German 380 kV PV bus with the most controllable capacity
+    de380 = [b for b in pv_buses if bus.country[b] == "DE" and bus.v_nom[b] == 380]
+    slack = max(de380, key=lambda b: ctl_cap[b])
+    gi = net.gen.index[net.gen.bus == pbus[slack]][0]
+    net.gen.loc[gi, "slack"] = True
+    print(f"buses {len(net.bus)}, lines {len(net.line)}, trafos {len(net.trafo)}, "
+          f"loads {len(net.load)}, PV gens {len(net.gen)}, sgens {len(net.sgen)}, slack bus {slack}")
+    return net
+
+
+def write_matpower(net, path, base_mva=100.0):
+    """Write the solved net as a MATPOWER case (bus numbers = eGon bus ids)."""
+    rb = net.res_bus
+    countries = sorted(net.bus.zone.unique(), key=lambda c: (c != "DE", c))
+    area = {c: i + 1 for i, c in enumerate(countries)}
+    pd_ = net.load.groupby("bus").p_mw.sum()
+    qd_ = net.load.groupby("bus").q_mvar.sum()
+    btype = pd.Series(1, index=net.bus.index)
+    btype[net.gen.bus[~net.gen.slack]] = 2
+    btype[net.gen.bus[net.gen.slack]] = 3
+    bus_rows, names = [], []
+    for i, b in net.bus.iterrows():
+        bus_rows.append(
+            f"\t{i}\t{btype[i]}\t{pd_.get(i, 0.0):.4f}\t{qd_.get(i, 0.0):.4f}\t0\t0\t{area[b.zone]}"
+            f"\t{rb.vm_pu[i]:.6f}\t{rb.va_degree[i]:.6f}\t{b.vn_kv:g}\t1\t1.1\t0.9;"
+        )
+        names.append(f"\t'{b['name']}';")
+    gen_rows, fuel = [], []
+    for i, g in net.gen.iterrows():
+        r = net.res_gen.loc[i]
+        gen_rows.append(
+            f"\t{g.bus}\t{r.p_mw:.4f}\t{r.q_mvar:.4f}\t{g.max_q_mvar:.4f}\t{g.min_q_mvar:.4f}"
+            f"\t{g.vm_pu:.4f}\t{g.sn_mva:.4f}\t1\t{g.max_p_mw:.4f}\t0;"
+        )
+        fuel.append(f"\t'{g['name'].split(', ')[0]}';")
+    for i, g in net.sgen.iterrows():
+        gen_rows.append(
+            f"\t{g.bus}\t{g.p_mw:.4f}\t0\t0\t0\t1\t{g.sn_mva:.4f}\t1\t{g.sn_mva:.4f}\t0;"
+        )
+        fuel.append(f"\t'{g['name'].split(', ')[0]}';")
+    br = []
+    for i, l in net.line.iterrows():
+        v = net.bus.vn_kv[l.from_bus]
+        zb = v * v / base_mva
+        km = l.length_km
+        b = 2 * np.pi * net.f_hz * l.c_nf_per_km * 1e-9 * km
+        rate = np.sqrt(3) * v * l.max_i_ka
+        br.append(
+            f"\t{l.from_bus}\t{l.to_bus}\t{l.r_ohm_per_km * km / zb:.8f}\t{l.x_ohm_per_km * km / zb:.8f}"
+            f"\t{b * zb:.8f}\t{rate:.1f}\t{rate:.1f}\t{rate:.1f}\t0\t0\t1\t-360\t360;"
+        )
+    for i, t in net.trafo.iterrows():
+        x = t.vk_percent / 100 * base_mva / t.sn_mva
+        r = t.vkr_percent / 100 * base_mva / t.sn_mva
+        x = np.sqrt(x * x - r * r)
+        br.append(
+            f"\t{t.hv_bus}\t{t.lv_bus}\t{r:.8f}\t{x:.8f}\t0\t{t.sn_mva:.1f}\t{t.sn_mva:.1f}"
+            f"\t{t.sn_mva:.1f}\t1\t0\t1\t-360\t360;"
+        )
+    nl = "\n"
+    text = f"""function mpc = {Path(path).stem}
+% {net.name}
+% Built by eurigrid/build_case.py from the eGon2035 eTraGo grid (Open Energy Platform).
+% Data: open_eGo project, derived from OpenStreetMap (ODbL). Bus numbers are eGon bus ids.
+mpc.version = '2';
+mpc.baseMVA = {base_mva:g};
+
+%% bus_i type Pd Qd Gs Bs area Vm Va baseKV zone Vmax Vmin
+mpc.bus = [
+{nl.join(bus_rows)}
+];
+
+%% bus Pg Qg Qmax Qmin Vg mBase status Pmax Pmin
+mpc.gen = [
+{nl.join(gen_rows)}
+];
+
+%% fbus tbus r x b rateA rateB rateC ratio angle status angmin angmax
+mpc.branch = [
+{nl.join(br)}
+];
+
+mpc.bus_name = {{
+{nl.join(names)}
+}};
+
+mpc.genfuel = {{
+{nl.join(fuel)}
+}};
+"""
+    Path(path).write_text(text)
+
+
+def solve(net, steps=6):
+    """Newton from a flat start fails with setpoints above ~1.01, though the
+    case solves: start at 1.0 and raise the setpoints step by step, then
+    enforce the generators' reactive limits."""
+    target = net.gen.vm_pu.copy()
+    kw = dict(algorithm="nr", max_iteration=30, tolerance_mva=TOLERANCE_MVA)
+    net.gen.vm_pu = 1.0
+    pp.runpp(net, init="flat", enforce_q_lims=False, **kw)
+    for a in np.linspace(0, 1, steps + 1)[1:]:
+        net.gen.vm_pu = 1.0 + a * (target - 1.0)
+        pp.runpp(net, init="results", enforce_q_lims=False, **kw)
+    pp.runpp(net, init="results", enforce_q_lims=True, **kw)
+    at_limit = (net.res_gen.q_mvar >= net.gen.max_q_mvar - 1e-3) | (net.res_gen.q_mvar <= net.gen.min_q_mvar + 1e-3)
+    print(f"solved; {at_limit.sum()} of {len(net.gen)} generators at a reactive limit")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--hour", type=int, default=None, help="hour of year (0-8759)")
+    ap.add_argument("--name", default="de_hv")
+    ap.add_argument("--min-kv", type=float, default=110, help="fold buses below this voltage into their transformers")
+    args = ap.parse_args()
+
+    lts = timeseries("load_timeseries")
+    total = lts.sum(axis=0)
+    hour = args.hour if args.hour is not None else int((total - total.median()).abs().idxmin())
+    print(f"hour {hour}: total eGon AC load {total[hour]:.0f} MW "
+          f"(year min {total.min():.0f}, median {total.median():.0f}, max {total.max():.0f})")
+
+    bus, line, trafo, load, gen = load_inputs(hour)
+    bus, line, trafo, load, gen = fold_low_voltage(bus, line, trafo, load, gen, args.min_kv)
+    dispatch(load, gen)
+    net = build(bus, line, trafo, load, gen)
+
+    solve(net)
+    vm = net.res_bus.vm_pu
+    print(f"converged; vm {vm.min():.3f}..{vm.max():.3f}, slack p {net.res_gen.p_mw[net.gen.slack].sum():.0f} MW, "
+          f"losses {net.res_line.pl_mw.sum() + net.res_trafo.pl_mw.sum():.0f} MW")
+    print(f"line loading > 100 %: {(net.res_line.loading_percent > 100).sum()}, "
+          f"trafo > 100 %: {(net.res_trafo.loading_percent > 100).sum()}")
+
+    OUT.mkdir(exist_ok=True)
+    pp.to_json(net, OUT / f"{args.name}.json")
+    write_matpower(net, OUT / f"{args.name}.m")
+    bus.assign(pp_bus=bus.index)[["country", "v_nom", "x", "y"]].to_csv(OUT / f"{args.name}_buses.csv")
+    (OUT / f"{args.name}_meta.json").write_text(json.dumps({"hour": hour}))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+# downloaded eGon data and built cases: large, and ODbL (derived from OpenStreetMap)
+data/
+out/
+# plans stay out of git
+plans/
