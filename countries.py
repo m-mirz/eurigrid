@@ -60,6 +60,16 @@ COUNTRIES = {
     "SI": {"name": "Slovenia", "mean_load": 1_600, "rooftop_solar": 800, "like": "AT"},
     "SK": {"name": "Slovakia", "mean_load": 3_200, "rooftop_solar": 500, "like": "AT"},
     "HU": {"name": "Hungary", "mean_load": 5_000, "rooftop_solar": 3_000, "like": "AT"},
+    "HR": {"name": "Croatia", "mean_load": 2_100, "rooftop_solar": 500, "like": "AT"},
+    "BA": {"name": "Bosnia and Herzegovina", "mean_load": 1_400, "rooftop_solar": 100, "like": "AT"},
+    "RS": {"name": "Serbia", "mean_load": 3_900, "rooftop_solar": 200, "like": "AT"},
+    "ME": {"name": "Montenegro", "mean_load": 400, "rooftop_solar": 50, "like": "AT"},
+    "XK": {"name": "Kosovo", "mean_load": 750, "rooftop_solar": 50, "like": "AT"},
+    "MK": {"name": "North Macedonia", "mean_load": 800, "rooftop_solar": 200, "like": "AT"},
+    "AL": {"name": "Albania", "mean_load": 900, "rooftop_solar": 100, "like": "AT"},
+    "GR": {"name": "Greece", "mean_load": 5_900, "rooftop_solar": 3_000, "like": "AT"},
+    "BG": {"name": "Bulgaria", "mean_load": 4_200, "rooftop_solar": 1_500, "like": "AT"},
+    "RO": {"name": "Romania", "mean_load": 6_300, "rooftop_solar": 2_000, "like": "AT"},
 }
 VOLTAGE = {400: 380, 225: 220}
 # powerplantmatching technology or fuel -> eGon carrier
