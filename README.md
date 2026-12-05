@@ -4,7 +4,9 @@ Power flow cases of the European grid built from open data, as CGMES 3.0 for
 [cimlens](https://github.com/m-mirz/cimlens) and other CIM tools.
 
 The first case is Germany's 220/380 kV grid with its neighbours as aggregated
-nodes, one hour, solved AC power flow included (SV profile).
+nodes, one hour, solved AC power flow included (SV profile). With `--austria`,
+Austria's 220/380 kV grid from OpenStreetMap takes the place of its
+aggregated nodes.
 
 ## Build
 
@@ -12,6 +14,9 @@ nodes, one hour, solved AC power flow included (SV profile).
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python fetch_egon.py          # ~300 MB into data/, a few minutes
 ./run_all.sh de_ehv --min-kv 220        # out/de_ehv.m and out/de_ehv_cgmes/*.xml
+
+.venv/bin/python fetch_austria.py       # OSM grid, power plants, places
+./run_all.sh de_at --min-kv 220 --austria
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -21,6 +26,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 |---|---|---|
 | fetch | `fetch_egon.py` | eGon2035 eTraGo tables from the Open Energy Platform: buses, lines, transformers, generators, gas links, loads, and the load and renewable time series of the AC network |
 | build | `build_case.py` | picks an hour (`--hour`, default the median load), dispatches, folds levels below `--min-kv`, solves with pandapower, writes MATPOWER |
+| Austria | `austria.py` | Austria's buses, lines and transformers from PyPSA-Eur's OSM network; plants from powerplantmatching; load and rooftop solar by population (GeoNames); joined to Germany by the OSM border lines |
 | convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV |
 | locate | `add_gl.py` | GL profile: each substation at its bus's coordinates |
 
@@ -50,6 +56,19 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   and 1,721; each step moves voltages by at most 0.002 p.u. and angles by
   0.5°.
 
+## Austria (`--austria`)
+
+- Grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025, version 0.7);
+  400 kV taken as 380 kV; each line's circuits as lines of their own;
+  transformers at u_k = 12 % on their rating.
+- Only the German border is modelled: the 8 OSM lines to Germany, each
+  joined to the nearest eGon bus of its voltage; the 12 lines to Austria's
+  other neighbours are left out, so Austria balances on its own.
+- Load: eGon's for the hour, scaled to today's yearly mean (about 7.3 GW),
+  spread by the population of the places nearest each bus.
+- Generation: power plants in operation from powerplantmatching, at their
+  nearest bus; 7 GW of rooftop solar spread like the load (approximate).
+
 ## Data and licences
 
 The code is under the Apache License 2.0. The grid data comes from the
@@ -57,3 +76,5 @@ The code is under the Apache License 2.0. The grid data comes from the
 from OpenStreetMap: cases built from it are derived databases under the
 [ODbL](https://opendatacommons.org/licenses/odbl/) (© OpenStreetMap
 contributors), which is why `data/` and `out/` are not in this repository.
+The Austrian case also uses PyPSA-Eur's OSM network (ODbL), powerplantmatching
+and GeoNames (CC BY 4.0).

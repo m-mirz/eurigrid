@@ -461,6 +461,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hour", type=int, default=None, help="hour of year (0-8759)")
     ap.add_argument("--name", default="de_hv")
+    ap.add_argument("--austria", action="store_true",
+                    help="Austria's 220/380 kV grid from OSM in place of eGon's aggregated nodes")
     ap.add_argument("--join-km", type=float, default=0.5,
                     help="join buses of one voltage a line links over less than this (0: never)")
     ap.add_argument("--keep-pass-through", action="store_true",
@@ -475,6 +477,9 @@ def main():
           f"(year min {total.min():.0f}, median {total.median():.0f}, max {total.max():.0f})")
 
     bus, line, trafo, load, gen = load_inputs(hour)
+    if args.austria:
+        from austria import add_austria
+        bus, line, trafo, load, gen = add_austria(bus, line, trafo, load, gen)
     bus, line, trafo, load, gen = fold_low_voltage(bus, line, trafo, load, gen, args.min_kv)
     bus, line, trafo, load, gen = join_close_buses(bus, line, trafo, load, gen, args.join_km)
     if not args.keep_pass_through:
