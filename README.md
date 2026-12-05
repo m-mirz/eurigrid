@@ -30,13 +30,25 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   development plan; German wind and PV are scaled to about today's capacity
   (`DE_CAPACITY_TODAY`, approximate).
 - Renewables run at their availability for the hour; all other generation
-  covers the rest pro rata to capacity. Each foreign country is balanced on its
-  own, at one node per voltage level; HVDC links are left out.
+  covers the rest pro rata to capacity, with 0.4 % on top for the losses, so
+  the slack takes little. Each foreign country is balanced on its own, at one
+  node per voltage level; Luxembourg, without generation, is supplied from
+  Germany. HVDC links are left out.
 - Loads at cos φ 0.97. Buses with at least 100 MW of controllable generation
   hold 1.03 p.u.; reactive limits ±50 % of that capacity.
 - Transformer reactance u_k on the transformer rating (eGon stores u_k / s_nom).
 - With `--min-kv 220`, each 110 kV area's loads and generation move to the
   220/380 kV side of its transformers, split by transformer rating.
+- Buses of one voltage that a line shorter than 0.5 km links (its ends that
+  close too) are one bus: OSM draws a substation as several buses with short
+  stubs. `--join-km` sets the distance, 0 turns it off.
+- Lines through pass-through buses (no load, generator or transformer, lines
+  to exactly two other buses) are joined, circuit by circuit; where the
+  circuit counts differ, the series of the two parallel groups as
+  min(n, m) equal circuits. `--keep-pass-through` keeps them.
+- Together, on the 220/380 kV case: 2,896 buses and 5,713 lines become 897
+  and 1,721; each step moves voltages by at most 0.002 p.u. and angles by
+  0.5°.
 
 ## Data and licences
 

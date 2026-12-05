@@ -12,6 +12,10 @@ Open Energy Platform (see fetch_egon.py). Simplifications:
   balanced on its own (no net exchange); HVDC links are left out; lines
   between foreign nodes lose their charging
 - --min-kv 220 folds the 110 kV level into the 220/380 kV substations
+- buses of one voltage a line links over less than --join-km (0.5 km) are
+  one bus: OSM draws substations as several buses with short stubs
+- lines through pass-through buses (no load, generator or transformer) are
+  joined into one line per circuit (--keep-pass-through keeps them)
 - transformer reactances: eGon stores u_k / s_nom (1 MVA base); we use u_k
   on the transformer's rating, plus a small resistance
 - buses with at least PV_MIN_MW of controllable capacity hold their voltage
@@ -38,6 +42,7 @@ PV_MIN_MW = 100.0
 Q_RANGE = 0.5  # q limits as share of controllable capacity
 V_SET = {110: 1.03, 220: 1.03, 380: 1.03}  # one level: stiff transformers make setpoint gaps fight
 TRAFO_VKR = 0.3  # percent
+LOSS_SHARE = 0.004  # dispatched on top of the load for the losses (about what they come to)
 TOLERANCE_MVA = 1e-4  # pandapower's 1e-8 is below round-off for the shortest lines
 # German capacity in MW, about the end of 2024 (approximate; check against
 # SMARD / Bundesnetzagentur). eGon2035 assumes far more, and its offshore wind
@@ -160,23 +165,133 @@ def fold_low_voltage(bus, line, trafo, load, gen, min_kv):
             load[load.bus.isin(main)], gen[gen.bus.isin(main)])
 
 
+def join_close_buses(bus, line, trafo, load, gen, km):
+    """Join buses of one voltage that a line shorter than `km` links, its ends
+    also that close as the crow flies: OSM often draws one substation as several buses with short
+    stubs between them. The lines between them go; each group keeps one bus
+    (the one with the most lines), whose coordinates it takes."""
+    if km <= 0:
+        return bus, line, trafo, load, gen
+    coslat = np.cos(np.radians(bus.y.mean()))
+    dx = (bus.x[line.bus0].values - bus.x[line.bus1].values) * coslat
+    dy = bus.y[line.bus0].values - bus.y[line.bus1].values
+    short = line[(np.hypot(dx, dy) * 111.2 < km) & (line.length < km)]
+    idx = pd.Series(np.arange(len(bus)), index=bus.index)
+    r, c = idx[short.bus0].values, idx[short.bus1].values
+    g = sp.coo_matrix((np.ones(len(r)), (r, c)), shape=(len(bus),) * 2)
+    _, lab = connected_components(g, directed=False)
+    degree = pd.concat([line.bus0, line.bus1]).value_counts().reindex(bus.index, fill_value=0)
+    rep = (pd.DataFrame({"lab": lab, "deg": degree.values}, index=bus.index)
+           .sort_values("deg", ascending=False).groupby("lab").head(1))
+    rep_of = pd.Series(rep.index, index=rep.lab.values)
+    to = pd.Series(rep_of[lab].values, index=bus.index)
+    line = line.assign(bus0=to[line.bus0].values, bus1=to[line.bus1].values)
+    line = line[line.bus0 != line.bus1]
+    trafo = trafo.assign(bus0=to[trafo.bus0].values, bus1=to[trafo.bus1].values)
+    load = load.assign(bus=to[load.bus].values)
+    gen = gen.assign(bus=to[gen.bus].values)
+    kept = bus.loc[sorted(set(to.values))]
+    print(f"joined buses closer than {km} km: {len(bus)} become {len(kept)}, "
+          f"{len(short)} short lines dropped")
+    return kept, line, trafo, load, gen
+
+
+def merge_pass_through(bus, line, trafo, load, gen):
+    """Join the lines through buses that only pass power on: no load, no
+    generator, no transformer, and lines to exactly two other buses. With as
+    many circuits on each side, circuit by circuit (paired by rating): series
+    impedances and charging add up, the rating is the lower one. Otherwise the
+    two parallel groups in series, as min(n, m) equal circuits. Repeats until
+    none is left, so a chain of junctions becomes one line per circuit."""
+    keep = set(load.bus) | set(gen.bus) | set(trafo.bus0) | set(trafo.bus1)
+    cols = ["line_id", "bus0", "bus1", "r", "x", "b", "s_nom", "length", "v_nom"]
+    lines = {r.line_id: r for r in line[cols].itertuples(index=False)}
+    at = {}
+    for lid, l in lines.items():
+        at.setdefault(l.bus0, set()).add(lid)
+        at.setdefault(l.bus1, set()).add(lid)
+    merged_buses = 0
+    queue = [b for b in at if b not in keep]
+    while queue:
+        b = queue.pop()
+        ids = at.get(b)
+        if b in keep or not ids:
+            continue
+        sides = {}
+        for lid in ids:
+            l = lines[lid]
+            other = l.bus1 if l.bus0 == b else l.bus0
+            sides.setdefault(other, []).append(lid)
+        if len(sides) != 2 or b in sides:
+            continue
+        (a, la), (c, lc) = sides.items()
+        if len(la) == len(lc):
+            la.sort(key=lambda i: lines[i].s_nom)
+            lc.sort(key=lambda i: lines[i].s_nom)
+            joined = []
+            for i, j in zip(la, lc):
+                li, lj = lines.pop(i), lines.pop(j)
+                joined.append(li._replace(
+                    line_id=min(i, j), bus0=a, bus1=c, r=li.r + lj.r, x=li.x + lj.x,
+                    b=li.b + lj.b, s_nom=min(li.s_nom, lj.s_nom), length=li.length + lj.length,
+                ))
+        else:
+            # n circuits on one side, m on the other: the exact series of the
+            # two parallel groups, as min(n, m) equal circuits
+            def group(ids):
+                z = 1 / sum(1 / complex(lines[i].r, lines[i].x) for i in ids)
+                return z, sum(lines[i].b for i in ids), sum(lines[i].s_nom for i in ids)
+            (za, ba, sa), (zc, bc, sc) = group(la), group(lc)
+            k = min(len(la), len(lc))
+            z, bsum, smax = za + zc, ba + bc, min(sa, sc)
+            first = lines[min(la + lc)]
+            length = lines[la[0]].length + lines[lc[0]].length
+            for i in la + lc:
+                del lines[i]
+            joined = [
+                first._replace(line_id=lid, bus0=a, bus1=c, r=z.real * k, x=z.imag * k,
+                               b=bsum / k, s_nom=smax / k, length=length)
+                for lid in sorted(la + lc)[:k]
+            ]
+        for i in la:
+            at[a].discard(i)
+        for j in lc:
+            at[c].discard(j)
+        for new in joined:
+            lines[new.line_id] = new
+            at[a].add(new.line_id)
+            at[c].add(new.line_id)
+        del at[b]
+        merged_buses += 1
+        queue += [a, c]
+    out = pd.DataFrame(list(lines.values()), columns=cols)
+    kept = bus.index[bus.index.isin(at.keys()) | bus.index.isin(keep)]
+    print(f"merged lines through {merged_buses} pass-through buses: "
+          f"{len(line)} lines become {len(out)}, {len(bus)} buses become {len(kept)}")
+    return bus.loc[kept], out
+
+
 def dispatch(load, gen):
-    """Set gen.p: renewables first, then the rest pro rata, per country."""
+    """Set gen.p: renewables first, then the rest pro rata, per country, each
+    country's demand raised by LOSS_SHARE so that the slack takes little and
+    its place matters little. A country without generation (Luxembourg) is
+    supplied by Germany, as Amprion does."""
     gen["p"] = 0.0
-    for country in sorted(set(load.country) - set(gen.country)):
-        demand = load.loc[load.country == country, "p"].sum()
-        print(f"{country}: load {demand:8.0f} MW  no generation: the slack covers it")
+    demand = load.groupby("country").p.sum() * (1 + LOSS_SHARE)
+    for country in sorted(set(demand.index) - set(gen.country)):
+        print(f"{country}: load {demand[country]:8.0f} MW  no generation: supplied from DE")
+        demand["DE"] += demand.pop(country)
     for country, g in gen.groupby("country"):
-        demand = load.loc[load.country == country, "p"].sum()
+        d = demand.get(country, 0.0)
         ren = g.carrier.isin(RENEWABLE)
         ren_avail = g.loc[ren, "avail"].sum()
-        ren_share = min(1.0, demand / ren_avail) if ren_avail > 0 else 0.0
+        ren_share = min(1.0, d / ren_avail) if ren_avail > 0 else 0.0
         gen.loc[g.index[ren], "p"] = g.loc[ren, "avail"] * ren_share
-        rest = demand - ren_avail * ren_share
+        rest = d - ren_avail * ren_share
         ctl = g.loc[~ren, "p_nom"].sum()
         if rest > 0 and ctl > 0:
             gen.loc[g.index[~ren], "p"] = g.loc[~ren, "p_nom"] * min(1.0, rest / ctl)
-        print(f"{country}: load {demand:8.0f} MW  renewables {ren_avail * ren_share:8.0f}"
+        print(f"{country}: demand {d:8.0f} MW  renewables {ren_avail * ren_share:8.0f}"
               f" of {ren_avail:8.0f}  other {max(rest, 0):8.0f} of {ctl:8.0f}")
 
 
@@ -346,6 +461,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hour", type=int, default=None, help="hour of year (0-8759)")
     ap.add_argument("--name", default="de_hv")
+    ap.add_argument("--join-km", type=float, default=0.5,
+                    help="join buses of one voltage a line links over less than this (0: never)")
+    ap.add_argument("--keep-pass-through", action="store_true",
+                    help="keep buses that only join lines (merged by default)")
     ap.add_argument("--min-kv", type=float, default=110, help="fold buses below this voltage into their transformers")
     args = ap.parse_args()
 
@@ -357,6 +476,9 @@ def main():
 
     bus, line, trafo, load, gen = load_inputs(hour)
     bus, line, trafo, load, gen = fold_low_voltage(bus, line, trafo, load, gen, args.min_kv)
+    bus, line, trafo, load, gen = join_close_buses(bus, line, trafo, load, gen, args.join_km)
+    if not args.keep_pass_through:
+        bus, line = merge_pass_through(bus, line, trafo, load, gen)
     dispatch(load, gen)
     net = build(bus, line, trafo, load, gen)
 
