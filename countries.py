@@ -5,13 +5,16 @@ Sources (see fetch_countries.py):
 - grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025), Zenodo 18619025
 - power plants: powerplantmatching (PyPSA), those in operation
 - population: GeoNames populated places, to spread load and rooftop solar
-  (each place over its three nearest buses)
+  (each place over its three nearest buses, more for a large town)
 
 Simplifications:
 - 400 kV is taken as 380 kV, 225 kV as 220 kV; each OSM line row's circuits
   become lines of their own (n circuits: n times the impedance, a 1/n of
   charging and rating)
 - transformers get u_k = 12 % on their rating, as OSM gives no impedance
+- lines of 500 kV and more have 80 % of their charging compensated, by the
+  shunt reactors such lines carry, and other lines from 100 km long half; Swedish and Finnish 380/400 kV lines from
+  100 km long have half their reactance compensated, by series capacitors
 - load and plants go only to buses on two circuits or more; a plant to
   its nearest such bus, or to the nearest such bus of 330 kV or more
   (380 kV, and 330 and 750 kV in Ukraine and Moldova) from BIG_PLANT_MW on
@@ -35,6 +38,14 @@ from scipy.sparse.csgraph import connected_components
 DATA = Path(__file__).parent / "data"
 ID_BASE = 900_000  # bus, line and transformer ids, clear of eGon's
 UK = 0.12
+# lines of 500 kV and more (Ukraine's 750 kV) carry shunt reactors: their
+# charging, compensated to this share, is left out
+REACTOR_KV, REACTOR_SHARE = 500, 0.8
+# and so do long lines: from REACTOR_KM long, this share of charging
+REACTOR_KM, REACTOR_LONG_SHARE = 100, 0.5
+# the long north-south 380/400 kV lines of Sweden and Finland are series
+# compensated: those from SERIES_KM long have their reactance cut by this share
+SERIES_COMP, SERIES_KM, SERIES_SHARE = ["SE", "FI"], 100, 0.5
 JOIN_KM = 25.0  # a border line's German end must be this close to an eGon bus
 YEAR = 2025
 BIG_PLANT_MW = 400  # plants this large go to the nearest bus of 330 kV or more
@@ -47,8 +58,9 @@ COUNTRIES = {
     "NL": {"name": "Netherlands", "mean_load": 13_000, "rooftop_solar": 15_000},
     "BE": {"name": "Belgium", "mean_load": 9_500, "rooftop_solar": 8_000},
     "LU": {"name": "Luxembourg", "mean_load": 700, "rooftop_solar": 400},
-    # the whole of Denmark; only the west is synchronous with the continent,
-    # so the east's share (by population) falls away with its grid
+    # the whole of Denmark; the west is synchronous with the continent, the
+    # east with the Nordic countries: the east falls away with its share of
+    # the load (by population) unless they are modelled too
     "DK": {"name": "Denmark", "mean_load": 4_000, "rooftop_solar": 2_000},
     "PL": {"name": "Poland", "mean_load": 19_000, "rooftop_solar": 12_000},
     "CZ": {"name": "Czechia", "mean_load": 7_000, "rooftop_solar": 3_000},
@@ -77,8 +89,18 @@ COUNTRIES = {
     "EE": {"name": "Estonia", "mean_load": 1_000, "rooftop_solar": 400, "like": "PL"},
     "LV": {"name": "Latvia", "mean_load": 850, "rooftop_solar": 300, "like": "PL"},
     "LT": {"name": "Lithuania", "mean_load": 1_450, "rooftop_solar": 1_000, "like": "PL"},
+    "NO": {"name": "Norway", "mean_load": 15_500, "rooftop_solar": 500, "like": "DK"},
+    "SE": {"name": "Sweden", "mean_load": 15_000, "rooftop_solar": 3_000, "like": "DK"},
+    "FI": {"name": "Finland", "mean_load": 9_500, "rooftop_solar": 1_000, "like": "DK"},
 }
-VOLTAGE = {400: 380, 225: 220}
+VOLTAGE = {400: 380, 420: 380, 225: 220, 236: 220}
+# OSM buses of one level after VOLTAGE this close, or joined by a transformer,
+# are one bus: OSM splits a substation by its lines' voltage tags (400/420 kV
+# where Norway meets Sweden, 380/400 kV in Italy)
+SAME_BUS_KM = 0.1
+# synchronous areas besides the continent's, linked to it by DC only: each is
+# kept, as an AC island of its own, if a country of it is modelled
+AREAS = {"Nordic": ["NO", "SE", "FI"]}
 # powerplantmatching technology or fuel -> eGon carrier
 CARRIER = {
     "Run-Of-River": "run_of_river",
@@ -133,29 +155,57 @@ def split_circuits(lines):
     return rows.reset_index(drop=True)
 
 
-def population(code, buses, k=3):
+def population(code, buses, k=3, per=250_000, k_max=10):
     """Each bus's share of the country's population: each place split over its
-    `k` nearest buses, by inverse distance, as a distribution grid shares a
-    city's load out among the substations around it."""
+    `k` nearest buses, one more per `per` people up to `k_max`, by inverse
+    distance, as a distribution grid shares a city's load out among the
+    substations around it."""
     pl = pd.read_csv(DATA / "geonames" / f"{code}.txt", sep="\t", header=None, low_memory=False,
                      usecols=[4, 5, 6, 7, 14], names=["y", "x", "cls", "code", "pop"])
     pl = pl[(pl.cls == "P") & (pl.code.str.match(r"^(PPL|PPLA\d?|PPLC)$")) & (pl["pop"] > 0)]
-    idx, d = nearest(buses, pl.x.values, pl.y.values, k)
+    idx, d = nearest(buses, pl.x.values, pl.y.values, k_max)
     idx, d = idx.reshape(len(pl), -1), d.reshape(len(pl), -1)
-    w = 1 / (d + 1.0)
+    ki = np.minimum(k + pl["pop"].values // per, idx.shape[1])
+    w = np.where(np.arange(idx.shape[1])[None, :] < ki[:, None], 1 / (d + 1.0), 0.0)
     w = w / w.sum(axis=1, keepdims=True) * pl["pop"].values[:, None]
     share = pd.Series(w.ravel(), index=buses.index[idx.ravel()]).groupby(level=0).sum()
     return share / share.sum()
 
 
-def synchronous(bus, lines):
-    """The buses in the largest group joined by `lines` (bus0, bus1 frames)."""
+def same_buses(ob, ot):
+    """bus_id -> the bus_id it is one bus with (the lowest of its group)."""
+    ids = pd.Index(ob.bus_id)
+    pairs = []
+    for v, g in ob.groupby("voltage"):
+        tree = cKDTree(plane(g.x.values, g.y.values))
+        pq = tree.query_pairs(SAME_BUS_KM, output_type="ndarray")
+        pairs.append(np.c_[g.bus_id.values[pq[:, 0]], g.bus_id.values[pq[:, 1]]] if len(pq) else np.empty((0, 2)))
+    v = ob.set_index("bus_id").voltage
+    t = ot[ot.bus0.isin(ids) & ot.bus1.isin(ids)]
+    t = t[t.bus0.map(v).values == t.bus1.map(v).values]
+    pairs.append(t[["bus0", "bus1"]].values)
+    e = np.vstack(pairs)
+    i, j = ids.get_indexer(e[:, 0]), ids.get_indexer(e[:, 1])
+    _, lab = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(len(ids),) * 2), directed=False)
+    first = pd.Series(ids, index=lab).groupby(level=0).min()
+    return pd.Series(first[lab].values, index=ids)
+
+
+def synchronous(bus, lines, codes):
+    """The synchronous area of each bus kept: the largest group joined by
+    `lines` (bus0, bus1 frames) is the continent's; of each area in AREAS
+    with a country in `codes`, the group holding most of its buses."""
     ids = pd.Index(bus.index)
     e = pd.concat([l[["bus0", "bus1"]] for l in lines])
     e = e[e.bus0.isin(ids) & e.bus1.isin(ids)]
     i, j = ids.get_indexer(e.bus0), ids.get_indexer(e.bus1)
     _, label = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(len(ids),) * 2), directed=False)
-    return set(ids[label == np.bincount(label).argmax()])
+    area = pd.Series(np.where(label == np.bincount(label).argmax(), "Continental", None), index=ids)
+    for name, members in AREAS.items():
+        mine = bus.country.isin(members).values
+        if set(members) & set(codes) and mine.any():
+            area[label == np.bincount(label[mine]).argmax()] = name
+    return area.dropna()
 
 
 def add_countries(codes, bus, line, trafo, load, gen):
@@ -167,12 +217,17 @@ def add_countries(codes, bus, line, trafo, load, gen):
     ob["voltage"] = ob.voltage.replace(VOLTAGE)
     obi = ob.set_index("bus_id")
     country = obi.country
-    mine = ob[ob.country.isin(codes)].reset_index(drop=True)
-    osm_id = dict(zip(mine.bus_id, ID_BASE + mine.index.values))
+    ot = read("transformers")
+    ours = ob[ob.country.isin(codes)]
+    alias = same_buses(ours, ot)
+    mine = ours[ours.bus_id == ours.bus_id.map(alias)].reset_index(drop=True)
+    new_of = dict(zip(mine.bus_id, ID_BASE + mine.index.values))
+    osm_id = {b: new_of[a] for b, a in alias.items()}
+    joined = len(ours) - len(mine)
     new_bus = pd.DataFrame({
         "v_nom": mine.voltage.values.astype(float), "carrier": "AC", "x": mine.x.values,
         "y": mine.y.values, "country": mine.country.values,
-    }, index=pd.Index(list(osm_id.values()), name="bus_id"))
+    }, index=pd.Index(list(new_of.values()), name="bus_id"))
 
     ol = read("lines")
     ol = ol[ol.under_construction == "f"]
@@ -206,6 +261,11 @@ def add_countries(codes, bus, line, trafo, load, gen):
 
     kept_lines = pd.concat([inner, border])
     lines = split_circuits(kept_lines)
+    lines.loc[lines.voltage >= REACTOR_KV, "b"] *= 1 - REACTOR_SHARE
+    lines.loc[(lines.voltage < REACTOR_KV) & (lines.length >= REACTOR_KM * 1000), "b"] *= 1 - REACTOR_LONG_SHARE
+    series = (lines.bus0.map(country).isin(SERIES_COMP) & lines.bus1.map(country).isin(SERIES_COMP)
+              & (lines.voltage >= 380) & (lines.length >= SERIES_KM * 1000))
+    lines.loc[series, "x"] *= 1 - SERIES_SHARE
     new_line = pd.DataFrame({
         "line_id": ID_BASE + np.arange(len(lines)),
         "bus0": lines.bus0.map(lambda b: osm_id.get(b, b)).astype(int).values,
@@ -213,24 +273,31 @@ def add_countries(codes, bus, line, trafo, load, gen):
         "r": lines.r.values, "x": lines.x.values, "b": lines.b.values, "s_nom": lines.s_nom.values,
         "length": lines.length.values / 1000, "v_nom": lines.voltage.values.astype(float), "carrier": "AC",
     })
-    ot = read("transformers")
+    new_line = new_line[new_line.bus0 != new_line.bus1]
     ot = ot[ot.bus0.isin(osm_id) & ot.bus1.isin(osm_id)]
-    ot = ot[ot.bus0.map(obi.voltage) != ot.bus1.map(obi.voltage)]
+    ot = ot[ot.bus0.map(osm_id) != ot.bus1.map(osm_id)]
     new_trafo = pd.DataFrame({
         "trafo_id": ID_BASE + np.arange(len(ot)), "bus0": ot.bus0.map(osm_id).values,
         "bus1": ot.bus1.map(osm_id).values, "x": UK / ot.s_nom.values, "s_nom": ot.s_nom.values,
     })
-    # only what is synchronous with the continent stays (not eastern Denmark)
-    on = synchronous(pd.concat([bus, new_bus]), [line, new_line, trafo, new_trafo])
+    # only what is synchronous with the continent, or with an area of AREAS
+    # modelled, stays (not Sardinia; eastern Denmark only with the Nordics)
+    area = synchronous(pd.concat([bus, new_bus]), [line, new_line, trafo, new_trafo], codes)
+    on = set(area.index)
+    new_bus["area"] = area.reindex(new_bus.index).values
+    new_bus["osm"] = True
     off = new_bus.index[~new_bus.index.isin(on)]
     if len(off):
-        print(f"  {len(off)} buses not synchronous with the continent left out "
+        print(f"  {len(off)} buses in no synchronous area modelled left out "
               f"({new_bus.loc[off].country.value_counts().to_dict()})")
+    others = area[area != "Continental"]
+    if len(others):
+        print(f"  synchronous areas besides the continent's: {others.value_counts().to_dict()} buses")
 
     side = lambda b: country.get(b, "DE") if isinstance(b, str) else "DE"
     pair = kept_lines.apply(lambda r: "-".join(sorted([side(r.bus0), side(r.bus1)])), axis=1)
     pair = pair[pair.str[:2] != pair.str[3:]]
-    print(f"from OSM for {', '.join(codes)}: {len(new_bus)} buses, {len(new_line)} circuits, "
+    print(f"from OSM for {', '.join(codes)}: {len(new_bus)} buses ({joined} joined to one in the same place), {len(new_line)} circuits, "
           f"{len(new_trafo)} transformers; lines across borders {pair.value_counts().to_dict()}; "
           f"{len(other)} lines to other countries left out")
 

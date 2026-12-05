@@ -64,11 +64,19 @@ def timeseries(name):
 
 
 def main_island(buses, edges):
+    """The buses of the largest island; with an "area" column (synchronous
+    area), the largest island of each area."""
     idx = pd.Series(np.arange(len(buses)), index=buses.index)
     r, c = idx[edges.bus0].values, idx[edges.bus1].values
     g = sp.coo_matrix((np.ones(len(r)), (r, c)), shape=(len(buses),) * 2)
     _, lab = connected_components(g, directed=False)
-    return buses.index[lab == np.bincount(lab).argmax()]
+    if "area" not in buses:
+        return buses.index[lab == np.bincount(lab).argmax()]
+    keep = np.zeros(len(buses), bool)
+    for a in buses.area.unique():
+        mine = (buses.area == a).values
+        keep |= lab == np.bincount(lab[mine]).argmax()
+    return buses.index[keep]
 
 
 def load_inputs(hour):
@@ -77,7 +85,7 @@ def load_inputs(hour):
     line = read("line")
     trafo = read("transformer")
     keep = main_island(bus, pd.concat([line, trafo])[["bus0", "bus1"]])
-    bus = bus.loc[keep]
+    bus = bus.loc[keep].assign(area="Continental", osm=False)
     line = line[line.bus0.isin(keep) & line.bus1.isin(keep)]
     trafo = trafo[trafo.bus0.isin(keep) & trafo.bus1.isin(keep)]
 
@@ -273,26 +281,44 @@ def merge_pass_through(bus, line, trafo, load, gen):
     return bus.loc[kept], out
 
 
-def dispatch(load, gen):
-    """Set gen.p: renewables first, then the rest pro rata, per country, each
-    country's demand raised by LOSS_SHARE so that the slack takes little and
-    its place matters little. A country without generation (Luxembourg) is
-    supplied by Germany, as Amprion does; so is what a country's generation
-    cannot cover (Estonia, whose oil-shale plants powerplantmatching lacks)."""
+def zones(df, bus):
+    """Each row's balancing zone: its country, and its synchronous area too
+    where the country lies in two (Denmark)."""
+    area = df.bus.map(bus.area)
+    split = bus.groupby("country").area.nunique()
+    two = df.country.map(split).fillna(1).values > 1
+    return df.country.where(~two, df.country + " " + area)
+
+
+def dispatch(load, gen, bus):
+    """Set gen.p: renewables first, then the rest pro rata, per country (and
+    synchronous area), each one's demand raised by LOSS_SHARE so that the
+    slack takes little and its place matters little. A country without
+    generation (Luxembourg) is supplied by the largest country of its area
+    (Germany, as Amprion does); so is what a country's generation cannot
+    cover (Estonia, whose oil-shale plants powerplantmatching lacks)."""
     gen["p"] = 0.0
-    demand = load.groupby("country").p.sum() * (1 + LOSS_SHARE)
-    for country in sorted(set(demand.index) - set(gen.country)):
-        print(f"{country}: load {demand[country]:8.0f} MW  no generation: supplied from DE")
-        demand["DE"] += demand.pop(country)
+    lz, gz = zones(load, bus), zones(gen, bus)
+    gen["zone"] = gz.values
+    demand = load.p.groupby(lz.values).sum() * (1 + LOSS_SHARE)
+    area_of = pd.concat([pd.Series(load.bus.map(bus.area).values, index=lz.values),
+                         pd.Series(gen.bus.map(bus.area).values, index=gz.values)])
+    area_of = area_of[~area_of.index.duplicated()]
+    host = {a: demand[demand.index.isin(area_of.index[area_of == a])].idxmax() for a in area_of.unique()}
+    for zone in sorted(set(demand.index) - set(gz)):
+        h = host[area_of[zone]]
+        print(f"{zone}: load {demand[zone]:8.0f} MW  no generation: supplied from {h}")
+        demand[h] += demand.pop(zone)
     ren_all = gen.carrier.isin(RENEWABLE)
-    cap = gen.avail.where(ren_all, gen.p_nom).groupby(gen.country).sum()
-    for country in sorted(demand.index):
-        short = demand[country] - cap.get(country, 0.0)
-        if country != "DE" and short > 0:
-            print(f"{country}: generation short by {short:.0f} MW: supplied from DE")
-            demand[country] -= short
-            demand["DE"] += short
-    for country, g in gen.groupby("country"):
+    cap = gen.avail.where(ren_all, gen.p_nom).groupby(gz.values).sum()
+    for zone in sorted(demand.index):
+        h = host[area_of[zone]]
+        short = demand[zone] - cap.get(zone, 0.0)
+        if zone != h and short > 0:
+            print(f"{zone}: generation short by {short:.0f} MW: supplied from {h}")
+            demand[zone] -= short
+            demand[h] += short
+    for country, g in gen.groupby("zone"):
         d = demand.get(country, 0.0)
         ren = g.carrier.isin(RENEWABLE)
         ren_avail = g.loc[ren, "avail"].sum()
@@ -315,7 +341,8 @@ def build(bus, line, trafo, load, gen):
             net, vn_kv=b.v_nom, name=f"{b.country} {bid} {int(b.v_nom)}",
             geodata=(b.x, b.y), zone=b.country, index=int(bid),
         )
-    abroad = bus.country != "DE"
+    # eGon's aggregated foreign nodes, not the countries from OSM
+    abroad = (bus.country != "DE") & ~bus.osm.astype(bool)
     for _, l in line.iterrows():
         km = max(l.length, 0.01)
         # lines between aggregated foreign nodes are equivalents hundreds of
@@ -349,8 +376,8 @@ def build(bus, line, trafo, load, gen):
         name = ", ".join(sorted(g.carrier.unique()))
         p = g.p.sum()
         if b in pv_buses:
-            # foreign nodes stand for a whole country: wide reactive range
-            q = g.p_nom.sum() if bus.country[b] != "DE" else Q_RANGE * ctl_cap[b]
+            # eGon's foreign nodes stand for a whole country: wide reactive range
+            q = g.p_nom.sum() if abroad[b] else Q_RANGE * ctl_cap[b]
             pp.create_gen(
                 net, pbus[b], p_mw=p, vm_pu=V_SET.get(int(bus.v_nom[b]), 1.03),
                 sn_mva=g.p_nom.sum(), max_q_mvar=q, min_q_mvar=-q,
@@ -359,13 +386,19 @@ def build(bus, line, trafo, load, gen):
         elif p > 0:
             pp.create_sgen(net, pbus[b], p_mw=p, q_mvar=0.0, sn_mva=g.p_nom.sum(), name=name)
 
-    # slack: the German 380 kV PV bus with the most controllable capacity
-    de380 = [b for b in pv_buses if bus.country[b] == "DE" and bus.v_nom[b] == 380]
-    slack = max(de380, key=lambda b: ctl_cap[b])
-    gi = net.gen.index[net.gen.bus == pbus[slack]][0]
-    net.gen.loc[gi, "slack"] = True
+    # slack: the German 380 kV PV bus with the most controllable capacity;
+    # in each other synchronous area, its PV bus with the most
+    slacks = []
+    for a in bus.area.unique():
+        cand = [b for b in pv_buses if bus.area[b] == a]
+        if a == "Continental":
+            cand = [b for b in cand if bus.country[b] == "DE" and bus.v_nom[b] == 380]
+        slack = max(cand, key=lambda b: ctl_cap[b])
+        gi = net.gen.index[net.gen.bus == pbus[slack]][0]
+        net.gen.loc[gi, "slack"] = True
+        slacks.append(f"{slack} ({a})" if len(bus.area.unique()) > 1 else str(slack))
     print(f"buses {len(net.bus)}, lines {len(net.line)}, trafos {len(net.trafo)}, "
-          f"loads {len(net.load)}, PV gens {len(net.gen)}, sgens {len(net.sgen)}, slack bus {slack}")
+          f"loads {len(net.load)}, PV gens {len(net.gen)}, sgens {len(net.sgen)}, slack bus {', '.join(slacks)}")
     return net
 
 
@@ -496,7 +529,7 @@ def main():
     bus, line, trafo, load, gen = join_close_buses(bus, line, trafo, load, gen, args.join_km)
     if not args.keep_pass_through:
         bus, line = merge_pass_through(bus, line, trafo, load, gen)
-    dispatch(load, gen)
+    dispatch(load, gen, bus)
     net = build(bus, line, trafo, load, gen)
 
     solve(net)

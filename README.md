@@ -5,14 +5,18 @@ Power flow cases of the European grid built from open data, as CGMES 3.0 for
 
 The first case is Germany's 220/380 kV grid with its neighbours as aggregated
 nodes, one hour, solved AC power flow included (SV profile). With
-`--countries`, a neighbour's 220/380 kV grid from OpenStreetMap takes the
-place of its aggregated nodes; with all nine (AT, BE, CH, CZ, DK, FR, LU,
-NL, PL), the case is Germany with all its neighbours in detail: 2,880 buses,
-5,137 lines. Further out, Spain, Portugal, Italy, Slovenia, Slovakia,
-Hungary, the Balkans, Ukraine, Moldova and the Baltic states can be added
-too (ES, PT, IT, SI, SK, HU, HR, BA, RS, ME, XK, MK, AL, GR, BG, RO, UA, MD,
-EE, LV, LT): with all thirty, the synchronous grid of Continental Europe
-less Turkey and North Africa: 5,675 buses, 9,882 lines, 5,037 substations.
+`--countries`, a country's grid from OpenStreetMap takes the place of its
+aggregated nodes, or joins the case:
+
+- all nine neighbours (AT, BE, CH, CZ, DK, FR, LU, NL, PL): Germany with its
+  neighbours in detail, 2,858 buses and 5,139 lines;
+- with Spain, Portugal, Italy, Slovenia, Slovakia, Hungary, the Balkans,
+  Ukraine, Moldova and the Baltic states too (ES, PT, IT, SI, SK, HU, HR, BA,
+  RS, ME, XK, MK, AL, GR, BG, RO, UA, MD, EE, LV, LT): the synchronous grid of
+  Continental Europe, less Turkey and North Africa;
+- with the Nordic countries too (NO, SE, FI): the Nordic synchronous area as
+  a second AC island, with eastern Denmark; 6,266 buses, 10,786 lines and
+  5,584 substations in all.
 
 ## Build
 
@@ -23,7 +27,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
 ./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
-./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT
+./run_all.sh de_eu --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT,NO,SE,FI
 ```
 
 `run_all.sh` needs `cimox` from [cimoxide](https://github.com/m-mirz/cimoxide)
@@ -44,11 +48,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   (`DE_CAPACITY_TODAY`, approximate).
 - Renewables run at their availability for the hour; all other generation
   covers the rest pro rata to capacity, with 0.4 % on top for the losses, so
-  the slack takes little. Each foreign country is balanced on its own, at one
-  node per voltage level; Luxembourg, without generation, is supplied from
-  Germany, and so is what a country's generation cannot cover (Denmark's
-  aggregated node, by 48 MW; Estonia, by about 300 MW, as
-  powerplantmatching lacks its oil-shale plants). HVDC links are left out.
+  the slack takes little. Each foreign country is balanced on its own (a
+  country in two synchronous areas, Denmark, in each); Luxembourg, without
+  generation, is supplied from Germany, and so is what a country's
+  generation cannot cover (Denmark's aggregated node, by 48 MW; Estonia, by
+  about 300 MW, as powerplantmatching lacks its oil-shale plants): in the
+  Nordic area, Norway does that (for eastern Denmark). HVDC links are left
+  out; each synchronous area has a slack of its own, in the Continental one
+  the German 380 kV bus with the most controllable generation, in the
+  others the bus with the most.
 - Loads at cos φ 0.97. Buses with at least 100 MW of controllable generation
   hold 1.03 p.u.; reactive limits ±50 % of that capacity.
 - Transformer reactance u_k on the transformer rating (eGon stores u_k / s_nom).
@@ -65,50 +73,61 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   and 1,721; each step moves voltages by at most 0.002 p.u. and angles by
   0.5°.
 
-## Neighbours in detail (`--countries`)
+## Countries in detail (`--countries`)
 
 - Grid: PyPSA-Eur's prebuilt OSM network (Xiong et al. 2025, version 0.7);
-  400 kV taken as 380 kV and 225 kV as 220 kV; each line's circuits as lines
-  of their own; transformers at u_k = 12 % on their rating.
+  400 and 420 kV taken as 380 kV, 225 and 236 kV as 220 kV, other levels
+  (300, 330, 750 kV) as they are; each line's circuits as lines of their
+  own; transformers at u_k = 12 % on their rating.
+- OSM splits a substation where its lines carry different voltage tags
+  (Norway's 420 kV meeting Sweden's 400 kV; 380/400 kV in Italy): buses of
+  one level after this mapping within 100 m of each other, or joined by a
+  transformer between the two tags, are one bus.
+- Line charging: lines of 500 kV and more have 80 % of it compensated, by
+  the shunt reactors such lines carry, other lines from 100 km long half.
+  Swedish and Finnish 380/400 kV lines from 100 km long have half their
+  reactance compensated, by series capacitors.
 - Borders: lines between the countries modelled in detail are kept; a line
   to Germany is joined to the nearest eGon bus of its voltage; lines to
-  other countries (with all nine: ES, HU, IT, LT, SE, SI, SK, UA) are left
-  out, so each country balances on its own, and the few 220 kV parts held
-  only by those fall away.
-- Only what is synchronous with the continent stays: eastern Denmark
-  (Zealand, linked by DC only) is left out, with its share of Denmark's load
-  by population (about half); so are Sardinia and the Balearic Islands
-  (about 3 % of Italy and Spain). Sicily, on AC cables, stays.
+  other countries are left out, so each country balances on its own, and
+  the few 220 kV parts held only by those fall away.
+- Synchronous areas: the Continental one, and the Nordic one when Norway,
+  Sweden or Finland is modelled, each the largest island of its buses.
+  Parts in neither are left out, with their share of the load: Sardinia and
+  the Balearic Islands (about 3 % of Italy and Spain), and eastern Denmark
+  (about half of Denmark) without the Nordic countries. Sicily, on AC
+  cables, stays.
 - Load: eGon's for the hour, scaled to today's yearly mean, spread by
-  population: each place over its three nearest buses, by inverse distance.
-  eGon has no node for Spain, Portugal, Italy, Slovenia, Slovakia, Hungary
-  and the Balkans: for these the hour's load (against its yearly mean) and
-  the availability of wind, solar and run-of-river are another country's,
+  population: each place over its three nearest buses, one more per 250,000
+  people up to ten, by inverse distance. eGon has no node for most of these
+  countries: for those the hour's load (against its yearly mean) and the
+  availability of wind, solar and run-of-river are another country's:
   France's for Spain, Portugal and Italy, Poland's for Ukraine, Moldova and
-  the Baltic states and Austria's for the others (`"like"` in `COUNTRIES`).
-- Ukraine and Moldova run at 330 and 750 kV besides 220 and 400 kV; their
-  levels are kept as they are. Ukraine is as OSM and powerplantmatching hold
-  it: its grid and plants as built, Crimea and the occupied areas included,
-  not as the war has left them; its load (17 GW) is from before the war.
-- Greece's grid is 400/150 kV, and only its 400 kV level is in OSM's
-  220/380 kV-and-up network here.
+  the Baltic states, Denmark's for the Nordic countries, Austria's for the
+  others (`"like"` in `COUNTRIES`).
+- Ukraine is as OSM and powerplantmatching hold it: its grid and plants as
+  built, Crimea and the occupied areas included, not as the war has left
+  them; its load (17 GW) is from before the war.
+- Greece's grid is 400/150 kV, and only its 400 kV level is in here.
 - Generation: power plants in operation from powerplantmatching, at their
-  nearest bus, or the nearest bus of 330 kV or more from 400 MW; rooftop solar spread
-  like the load.
+  nearest bus, or the nearest bus of 330 kV or more from 400 MW; rooftop
+  solar spread like the load. Reactive limits as in Germany, ±50 % of a
+  bus's controllable capacity (the wide range of eGon's aggregated nodes is
+  theirs alone).
 - Load and generation go only to buses on two circuits or more: the end of a
   single line is in reality meshed by the 110/150 kV grid left out here.
 - The yearly means and rooftop solar per country are approximate
   (`COUNTRIES` in `countries.py`).
-- With all nine, 4 lines run above their rating, from 101 to 164 %: the
-  220 kV cables from Belgium's offshore wind (OSM's default rating), one in
-  Warsaw and one in Germany near the Dutch border. With all twelve, 4 more:
-  three 220 kV lines in Rome (109 to 145 %) and one in Madrid (193 %), where
-  OSM likely misses circuits (underground cables). The lowest voltage,
-  0.92 p.u., is around Palermo. With all fifteen, one more: a German 220 kV
-  line near the Polish border at 106 %. With all twenty-five, the lowest
-  voltage is 0.88 p.u., in northeastern Romania: 1.1 GW of load on ten
-  buses with little generation nearby, short of reactive power over long
-  220 kV lines (the real grid has more 400 kV there, and compensation).
+- With all nine neighbours, 3 lines run above their rating; with all
+  thirty-three countries, 7, from 105 to 162 %: the 220 kV cables from
+  Belgium's offshore wind (OSM's default rating), lines in Stockholm and
+  Oslo, where OSM likely misses circuits (underground cables), and two in
+  Germany near the Dutch and Polish borders. Voltages run from 0.88 p.u.
+  (Stockholm; around Palermo 0.88 too) to 1.12 p.u. (lightly loaded lines in
+  the far north of Norway and Finland).
+- gridoxide solves the same case to within 0.03 p.u. in the Continental area
+  and 0.04 p.u. in the Nordic one; the two differ where many generators sit
+  at their reactive limits (Sweden, Estonia).
 
 ## Data and licences
 
