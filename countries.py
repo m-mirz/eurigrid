@@ -57,6 +57,9 @@ COUNTRIES = {
     "ES": {"name": "Spain", "mean_load": 28_000, "rooftop_solar": 8_000, "like": "FR"},
     "PT": {"name": "Portugal", "mean_load": 5_800, "rooftop_solar": 2_000, "like": "FR"},
     "IT": {"name": "Italy", "mean_load": 35_000, "rooftop_solar": 15_000, "like": "FR"},
+    "SI": {"name": "Slovenia", "mean_load": 1_600, "rooftop_solar": 800, "like": "AT"},
+    "SK": {"name": "Slovakia", "mean_load": 3_200, "rooftop_solar": 500, "like": "AT"},
+    "HU": {"name": "Hungary", "mean_load": 5_000, "rooftop_solar": 3_000, "like": "AT"},
 }
 VOLTAGE = {400: 380, 225: 220}
 # powerplantmatching technology or fuel -> eGon carrier
