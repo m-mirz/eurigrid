@@ -19,6 +19,8 @@ Open Energy Platform (see fetch_egon.py). Simplifications:
 - transformer reactances: eGon stores u_k / s_nom (1 MVA base); we use u_k
   on the transformer's rating, plus a small resistance
 - buses with at least PV_MIN_MW of controllable capacity hold their voltage
+- each line between two countries is cut at an X-node (boundary point) in
+  its middle, where split_igms.py later splits the case into one IGM per country
 
 Writes out/<name>.m (MATPOWER, with the solved voltages) and out/<name>.json
 (pandapower), plus out/<name>_buses.csv with coordinates for the GL profile.
@@ -281,6 +283,42 @@ def merge_pass_through(bus, line, trafo, load, gen):
     return bus.loc[kept], out
 
 
+def add_x_nodes(bus, line, trafo):
+    """Cut each line between two countries in half at an X-node, the boundary
+    point where the two TSOs' models meet (as in ENTSO-E's boundary set): a
+    bus of country "X" at the midpoint, each half with half the line's
+    impedance and charging, its own country's end first."""
+    cross = line[bus.country[line.bus0].values != bus.country[line.bus1].values]
+    t_cross = trafo[bus.country[trafo.bus0].values != bus.country[trafo.bus1].values]
+    if len(t_cross):
+        raise SystemExit(f"{len(t_cross)} transformers between two countries: no boundary for those")
+    if cross.empty:
+        return bus.assign(border=""), line
+    # lines between eGon's aggregated foreign nodes keep no charging (build): nor do their halves
+    aggregated = (bus.country != "DE") & ~bus.osm.astype(bool)
+    xid = np.arange(len(cross)) + int(bus.index.max()) + 1
+    c0, c1 = bus.country[cross.bus0].values, bus.country[cross.bus1].values
+    xbus = pd.DataFrame({
+        "country": "X",
+        "border": ["-".join(sorted(p)) for p in zip(c0, c1)],
+        "v_nom": cross.v_nom.values,
+        "x": (bus.x[cross.bus0].values + bus.x[cross.bus1].values) / 2,
+        "y": (bus.y[cross.bus0].values + bus.y[cross.bus1].values) / 2,
+        "area": bus.area[cross.bus0].values,
+        "osm": ~(aggregated[cross.bus0].values & aggregated[cross.bus1].values),
+    }, index=pd.Index(xid, name=bus.index.name))
+    half = dict(r=cross.r.values / 2, x=cross.x.values / 2, b=cross.b.values / 2,
+                length=cross.length.values / 2)
+    first = cross.assign(bus1=xid, **half)
+    second = cross.assign(line_id=np.arange(len(cross)) + int(line.line_id.max()) + 1,
+                          bus0=cross.bus1.values, bus1=xid, **half)
+    line = pd.concat([line.drop(cross.index), first, second], ignore_index=True)
+    bus = pd.concat([bus.assign(border=""), xbus])
+    print(f"cut {len(cross)} lines between countries at X-nodes, "
+          f"{xbus.border.nunique()} borders")
+    return bus, line
+
+
 def zones(df, bus):
     """Each row's balancing zone: its country, and its synchronous area too
     where the country lies in two (Denmark)."""
@@ -338,7 +376,8 @@ def build(bus, line, trafo, load, gen):
     pbus = {}
     for bid, b in bus.iterrows():
         pbus[bid] = pp.create_bus(
-            net, vn_kv=b.v_nom, name=f"{b.country} {bid} {int(b.v_nom)}",
+            net, vn_kv=b.v_nom,
+            name=f"{b.country} {b.border + ' ' if b.get('border') else ''}{bid} {int(b.v_nom)}",
             geodata=(b.x, b.y), zone=b.country, index=int(bid),
         )
     # eGon's aggregated foreign nodes, not the countries from OSM
@@ -529,6 +568,7 @@ def main():
     bus, line, trafo, load, gen = join_close_buses(bus, line, trafo, load, gen, args.join_km)
     if not args.keep_pass_through:
         bus, line = merge_pass_through(bus, line, trafo, load, gen)
+    bus, line = add_x_nodes(bus, line, trafo)
     dispatch(load, gen, bus)
     net = build(bus, line, trafo, load, gen)
 
@@ -542,8 +582,13 @@ def main():
     OUT.mkdir(exist_ok=True)
     pp.to_json(net, OUT / f"{args.name}.json")
     write_matpower(net, OUT / f"{args.name}.m")
-    bus.assign(pp_bus=bus.index)[["country", "v_nom", "x", "y"]].to_csv(OUT / f"{args.name}_buses.csv")
-    (OUT / f"{args.name}_meta.json").write_text(json.dumps({"hour": hour}))
+    bus[["country", "v_nom", "x", "y", "border"]].to_csv(OUT / f"{args.name}_buses.csv")
+    countries = sorted(net.bus.zone.unique(), key=lambda c: (c != "DE", c))
+    (OUT / f"{args.name}_meta.json").write_text(json.dumps({
+        "hour": hour,
+        # MATPOWER area number (cimox: SubGeographicalRegion "Area <n>") -> country, as write_matpower numbers them
+        "areas": {str(i + 1): c for i, c in enumerate(countries)},
+    }))
 
 
 if __name__ == "__main__":
