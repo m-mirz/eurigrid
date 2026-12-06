@@ -27,7 +27,7 @@ aggregated nodes, or joins the case:
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python fetch_egon.py          # ~300 MB into data/, a few minutes
-./run_all.sh de_ehv --min-kv 220        # out/de_ehv.m and out/de_ehv_cgmes/*.xml
+./run_all.sh de_ehv --min-kv 220        # out/de_ehv.m, out/de_ehv_cgmes/*.xml, out/de_ehv_igm/
 
 .venv/bin/python fetch_countries.py     # OSM grid, power plants, places
 ./run_all.sh de_nb --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ
@@ -44,6 +44,34 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | countries | `countries.py` | a country's buses, lines and transformers from PyPSA-Eur's OSM network; plants from powerplantmatching; load and rooftop solar by population (GeoNames); joined to Germany, and to each other, by the OSM border lines |
 | convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV |
 | locate | `add_gl.py` | GL profile: each substation at its bus's coordinates |
+| split | `split_igms.py` | one IGM per country, one boundary file per border, the common data (see below) |
+
+## IGMs and boundary
+
+Like the grid models ENTSO-E's TSOs exchange (and ENTSO-E's ReliCapGrid test
+configuration), a case comes as one individual grid model (IGM) per country,
+with a boundary set where they meet. `out/<name>_igm/`, which the release zip holds:
+
+- `<CC>/`: a country's EQ, SSH, TP, SV and GL, made by `urn:eurigrid:<CC>`;
+- `boundary/`: one EQ boundary file per border, its boundary points
+  (`eu:BoundaryPoint`) and their nodes;
+- `common/`: base voltages, regions and limit types, which every IGM uses.
+
+Every line between two countries is cut at an X-node in its middle, the
+boundary point, each half with half its impedance and charging; the case is
+solved so (`build_case.py`). Each IGM ends on its boundary points: there an
+`EquivalentInjection` draws what flows on into the neighbour, so the IGM
+solves on its own to the state of the whole, and a `ControlArea` with a
+`TieFlow` per boundary point gives its net exchange. Each part of an IGM its
+own lines hold together has an angle reference: the synchronous area's
+slack where the IGM holds it, else its largest generator holding voltage, or,
+in a part without one (Luxembourg, a node between two borders), the boundary
+point it trades most over, its injection holding the voltage. Merged, the two
+injections on each boundary point cancel and the IGMs are the whole case
+again; the boundary points' TopologicalNodes are in both neighbours' TP, as in
+ReliCapGrid. The full case: 36 IGMs, 241 boundary points on 64 borders.
+
+`out/<name>_cgmes/` keeps the case in one file per profile, X-nodes included.
 
 ## Simplifications
 
@@ -137,6 +165,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   0.04 p.u. in the Nordic one, 0.003 and 0.013 p.u. in Great Britain and
   Ireland; the two differ where many generators sit
   at their reactive limits (Sweden, Estonia).
+- Each IGM alone, gridoxide solves to within 0.01 p.u. of the whole case,
+  but Sweden's and eastern Denmark's, which pandapower solves.
 
 ## Data and licences
 
