@@ -90,7 +90,8 @@ The Parquet file has a row per hour, object and attribute (`time`, `igm`,
 `profile`, `class`, `mrid`, `attribute`, `value`), for the attributes that
 change over the day: loads' and machines' `p` and `q`, the equivalent
 injections, the areas' net interchange, `SvVoltage` and `SvPowerFlow`; the
-mRIDs are those of the CGMES files. For Europe it is 8 MB for 24 hours,
+mRIDs are those of the CGMES files. It is written uncompressed, as the release zip
+compresses it better so, and a reader needs no codec. For Europe it is 13 MB for 24 hours,
 where 24 SSH and SV per IGM would be 1.4 GB of XML.
 
 The hours are eGon2035's for that date (its year counted from 1 January,
