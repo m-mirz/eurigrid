@@ -422,7 +422,9 @@ def build(bus, line, trafo, load, gen):
                 sn_mva=g.p_nom.sum(), max_q_mvar=q, min_q_mvar=-q,
                 max_p_mw=g.p_nom.sum(), min_p_mw=0.0, name=name,
             )
-        elif p > 0:
+        else:
+            # at 0 MW too (solar at night): the same machines every hour, so that the
+            # hours of a day (make_day.py) share their equipment and its ids
             pp.create_sgen(net, pbus[b], p_mw=p, q_mvar=0.0, sn_mva=g.p_nom.sum(), name=name)
 
     # slack: the German 380 kV PV bus with the most controllable capacity;
