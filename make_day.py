@@ -191,7 +191,9 @@ def pack(built, name, day, keep):
         df[c] = df[c].astype("category")
     df = df.sort_values(["attribute", "mrid", "time"], kind="stable")
     path = built / f"{name}_day.parquet"
-    df.to_parquet(path, compression="zstd", index=False)
+    # Uncompressed: the release zip compresses it better so (6.7 MB against 7.6 with zstd
+    # inside), and a reader needs no codec (cimlens reads it in WebAssembly).
+    df.to_parquet(path, compression=None, index=False)
     print(f"wrote {path}: {len(df)} values, {df.attribute.nunique()} attributes,"
           f" {df.mrid.nunique()} objects, {df.time.nunique()} hours, {path.stat().st_size / 1e6:.1f} MB")
     print(df.groupby("attribute", observed=True).mrid.nunique().to_string())
