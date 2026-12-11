@@ -79,7 +79,9 @@ ReliCapGrid. The full case: 36 IGMs, 241 boundary points on 64 borders.
 `make_day.py` builds a case for each hour of a day, checks that the hours
 share their EQ, TP, GL, boundary and common files, and writes one set of IGMs
 with one hour's SSH and SV (`--keep`, default 12:00) as CGMES, and the state
-of every hour in `<name>_day.parquet`:
+of every hour in `<name>_day.parquet`. It builds `--jobs` hours at once
+(default 4, some 1.6 GB each at their peak): Europe's day takes some 12
+minutes so, against 35 one hour after the other.
 
 ```sh
 .venv/bin/python make_day.py de_eu_day 2035-04-20 -- --min-kv 220 --countries AT,CH,...   # as de_eu
