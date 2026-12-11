@@ -8,6 +8,20 @@ dir=out/${case_name}_igm
 zip_path=out/eurigrid-${label}-cgmes.zip
 commit=$(git rev-parse --short HEAD)
 
+# A day (make_day.py): one hour as CGMES, the day's state in <case_name>_day.parquet.
+day=""
+if [ -f "$dir/${case_name}_day.parquet" ]; then
+  day="
+
+The CGMES files hold one hour of a day, its SSH and SV named and dated
+(Model.scenarioTime) by it. ${case_name}_day.parquet holds the state of every hour
+of the day: one row per hour, object and attribute (time, igm, profile, class,
+mrid, attribute, value), for the attributes that change over the day: loads'
+and machines' p and q, the equivalent injections at the boundary points, the
+areas' net interchange, and the SV's voltages and flows. The mRIDs are those of
+the CGMES files. The hours are eGon2035's for that date, read as UTC."
+fi
+
 notice=$(mktemp -d)/NOTICE.md
 cat > "$notice" <<EOF
 # eurigrid ${label} case, CGMES 3.0
@@ -18,7 +32,7 @@ the solved AC power flow, GL), in a folder of its own; one boundary file per
 border (boundary/); base voltages, regions and limit types (common/). Each IGM
 solves on its own; all of them, with the boundary and common files, merge to
 the whole case. See the README there for what the case is and how it is
-simplified.
+simplified.${day}
 
 ## Licence
 
@@ -39,6 +53,6 @@ EOF
 
 rm -f "$zip_path"
 zip_abs=$(realpath "$zip_path")
-(cd "$dir" && zip -q -9 -r "$zip_abs" . -i '*.xml')
+(cd "$dir" && zip -q -9 -r "$zip_abs" . -i '*.xml' '*_day.parquet')
 zip -q -9 -j "$zip_path" "$notice"
 echo "$zip_path: $(du -h "$zip_path" | cut -f1)"

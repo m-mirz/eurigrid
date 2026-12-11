@@ -41,6 +41,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 |---|---|---|
 | fetch | `fetch_egon.py` | eGon2035 eTraGo tables from the Open Energy Platform: buses, lines, transformers, generators, gas links, loads, and the load and renewable time series of the AC network |
 | build | `build_case.py` | picks an hour (`--hour`, default the median load), dispatches, folds levels below `--min-kv`, solves with pandapower, writes MATPOWER |
+| day | `make_day.py` | the above for each hour of a day, written as one set of IGMs with one hour as CGMES and the day's state as Parquet (see below) |
 | countries | `countries.py` | a country's buses, lines and transformers from PyPSA-Eur's OSM network; plants from powerplantmatching; load and rooftop solar by population (GeoNames); joined to Germany, and to each other, by the OSM border lines |
 | convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV |
 | locate | `add_gl.py` | GL profile: each substation at its bus's coordinates |
@@ -72,6 +73,31 @@ again; the boundary points' TopologicalNodes are in both neighbours' TP, as in
 ReliCapGrid. The full case: 36 IGMs, 241 boundary points on 64 borders.
 
 `out/<name>_cgmes/` keeps the case in one file per profile, X-nodes included.
+
+## A day
+
+`make_day.py` builds a case for each hour of a day, checks that the hours
+share their EQ, TP, GL, boundary and common files, and writes one set of IGMs
+with one hour's SSH and SV (`--keep`, default 12:00) as CGMES, and the state
+of every hour in `<name>_day.parquet`:
+
+```sh
+.venv/bin/python make_day.py de_eu_day 2035-04-20 -- --min-kv 220 --countries AT,CH,...   # as de_eu
+./release_case.sh de_eu_day europe-day    # out/eurigrid-europe-day-cgmes.zip
+```
+
+The Parquet file has a row per hour, object and attribute (`time`, `igm`,
+`profile`, `class`, `mrid`, `attribute`, `value`), for the attributes that
+change over the day: loads' and machines' `p` and `q`, the equivalent
+injections, the areas' net interchange, `SvVoltage` and `SvPowerFlow`; the
+mRIDs are those of the CGMES files. For Europe it is 8 MB for 24 hours,
+where 24 SSH and SV per IGM would be 1.4 GB of XML.
+
+The hours are eGon2035's for that date (its year counted from 1 January,
+read as UTC); 20 April has the highest solar peak of April and May with
+little wind, so flows turn round as solar comes and goes. Only loads and
+dispatch change over the day, so all hours share their equipment: the
+script builds them under one name (the converters' ids follow it).
 
 ## Simplifications
 
