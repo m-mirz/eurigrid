@@ -422,9 +422,10 @@ def build(bus, line, trafo, load, gen):
                 sn_mva=g.p_nom.sum(), max_q_mvar=q, min_q_mvar=-q,
                 max_p_mw=g.p_nom.sum(), min_p_mw=0.0, name=name,
             )
-        else:
+        elif g.p_nom.sum() > 0:
             # at 0 MW too (solar at night): the same machines every hour, so that the
-            # hours of a day (make_day.py) share their equipment and its ids
+            # hours of a day (make_day.py) share their equipment and its ids; none
+            # without any capacity, which would be a condenser
             pp.create_sgen(net, pbus[b], p_mw=p, q_mvar=0.0, sn_mva=g.p_nom.sum(), name=name)
 
     # slack: the German 380 kV PV bus with the most controllable capacity;
@@ -473,7 +474,10 @@ def write_matpower(net, path, base_mva=100.0):
             f"\t{g.bus}\t{g.p_mw:.4f}\t0\t0\t0\t1\t{g.sn_mva:.4f}\t1\t{g.sn_mva:.4f}\t0;"
         )
         fuel.append(f"\t'{g['name'].split(', ')[0]}';")
+    # Each branch's flow as solved, MW and Mvar into it at each end (MATPOWER's PF QF PT QT), so
+    # that the CGMES SV holds flows at line and transformer ends too, not only at injections.
     br = []
+    rl, rt = net.res_line, net.res_trafo
     for i, l in net.line.iterrows():
         v = net.bus.vn_kv[l.from_bus]
         zb = v * v / base_mva
@@ -482,7 +486,8 @@ def write_matpower(net, path, base_mva=100.0):
         rate = np.sqrt(3) * v * l.max_i_ka
         br.append(
             f"\t{l.from_bus}\t{l.to_bus}\t{l.r_ohm_per_km * km / zb:.8f}\t{l.x_ohm_per_km * km / zb:.8f}"
-            f"\t{b * zb:.8f}\t{rate:.1f}\t{rate:.1f}\t{rate:.1f}\t0\t0\t1\t-360\t360;"
+            f"\t{b * zb:.8f}\t{rate:.1f}\t{rate:.1f}\t{rate:.1f}\t0\t0\t1\t-360\t360"
+            f"\t{rl.p_from_mw[i]:.4f}\t{rl.q_from_mvar[i]:.4f}\t{rl.p_to_mw[i]:.4f}\t{rl.q_to_mvar[i]:.4f};"
         )
     for i, t in net.trafo.iterrows():
         x = t.vk_percent / 100 * base_mva / t.sn_mva
@@ -490,7 +495,8 @@ def write_matpower(net, path, base_mva=100.0):
         x = np.sqrt(x * x - r * r)
         br.append(
             f"\t{t.hv_bus}\t{t.lv_bus}\t{r:.8f}\t{x:.8f}\t0\t{t.sn_mva:.1f}\t{t.sn_mva:.1f}"
-            f"\t{t.sn_mva:.1f}\t1\t0\t1\t-360\t360;"
+            f"\t{t.sn_mva:.1f}\t1\t0\t1\t-360\t360"
+            f"\t{rt.p_hv_mw[i]:.4f}\t{rt.q_hv_mvar[i]:.4f}\t{rt.p_lv_mw[i]:.4f}\t{rt.q_lv_mvar[i]:.4f};"
         )
     nl = "\n"
     text = f"""function mpc = {Path(path).stem}
@@ -510,7 +516,7 @@ mpc.gen = [
 {nl.join(gen_rows)}
 ];
 
-%% fbus tbus r x b rateA rateB rateC ratio angle status angmin angmax
+%% fbus tbus r x b rateA rateB rateC ratio angle status angmin angmax Pf Qf Pt Qt
 mpc.branch = [
 {nl.join(br)}
 ];

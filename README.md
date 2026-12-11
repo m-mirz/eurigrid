@@ -43,7 +43,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | build | `build_case.py` | picks an hour (`--hour`, default the median load), dispatches, folds levels below `--min-kv`, solves with pandapower, writes MATPOWER |
 | day | `make_day.py` | the above for each hour of a day, written as one set of IGMs with one hour as CGMES and the day's state as Parquet (see below) |
 | countries | `countries.py` | a country's buses, lines and transformers from PyPSA-Eur's OSM network; plants from powerplantmatching; load and rooftop solar by population (GeoNames); joined to Germany, and to each other, by the OSM border lines |
-| convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV |
+| convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV; the SV with the flows at injections and at each line's and transformer's ends, as solved |
 | locate | `add_gl.py` | GL profile: each substation at its bus's coordinates |
 | split | `split_igms.py` | one IGM per country, one boundary file per border, the common data (see below) |
 
