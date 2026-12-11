@@ -27,6 +27,7 @@ Writes out/<name>.m (MATPOWER, with the solved voltages) and out/<name>.json
 """
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,8 @@ import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
 
 DATA = Path(__file__).parent / "data"
-OUT = Path(__file__).parent / "out"
+# Where the case is written: out/, or $EURIGRID_OUT (make_day.py builds hours side by side).
+OUT = Path(os.environ.get("EURIGRID_OUT") or Path(__file__).parent / "out")
 
 RENEWABLE = {"solar", "solar_rooftop", "wind_onshore", "wind_offshore", "run_of_river"}
 COS_PHI_LOAD = 0.97

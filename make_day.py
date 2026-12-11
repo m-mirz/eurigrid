@@ -6,8 +6,10 @@ per hour: the equipment, topology and locations once, the state 24 times.
 Each hour is the case run_all.sh builds with --hour, the hour of eGon's year
 that the date and hour give (eGon2035 counts its 8,760 hours from 1 January,
 read here as UTC). All hours are built under one name, so that the converters
-give their objects the same ids; the EQ, TP, GL, boundary and common files must
-come out the same each hour, which is checked, and are kept once.
+give their objects the same ids, each in a folder of its own under
+out/<name>_hours/ (run_all.sh with $EURIGRID_OUT), --jobs of them at once; the
+EQ, TP, GL, boundary and common files must come out the same each hour, which is
+checked, and are kept once.
 
 Per IGM and hour, the SSH and SV are written as
 out/<name>_igm/<CC>/<name>_<CC>_<yyyymmddThhmmZ>_{SSH,SV}.xml, each with its
@@ -18,11 +20,13 @@ now 24).
 import argparse
 import datetime as dt
 import hashlib
+import os
 import re
 import shutil
 import subprocess
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 OUT = Path(__file__).parent / "out"
@@ -71,6 +75,8 @@ def main():
     ap.add_argument("date", help="the day, yyyy-mm-dd: its year only names it, eGon's hours are of one year")
     ap.add_argument("--hours", type=int, default=24)
     ap.add_argument("--keep", type=int, default=12, help="the hour whose SSH and SV stay CGMES (default 12)")
+    ap.add_argument("--jobs", type=int, default=4,
+                    help="hours built at once (default 4; each takes some 1.5 GB at its peak)")
     ap.add_argument("--pack-only", action="store_true", help="only pack a day already built with every hour's SSH and SV")
     ap.epilog = "after --: build_case.py's arguments, as run_all.sh passes them on"
     argv = sys.argv[1:]
@@ -86,15 +92,36 @@ def main():
     work = OUT / f"{args.name}_hours"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    def build_hour(h):
+        """Hour `h` built in a folder of its own, its IGMs left in work/<hh>."""
+        stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)
+        place = work / f"build-{h:02d}"
+        place.mkdir()
+        log = place / "build.log"
+        with log.open("w") as out:
+            done = subprocess.run(["./run_all.sh", args.name, "--hour", str(first + h), *build],
+                                  cwd=Path(__file__).parent, stdout=out, stderr=subprocess.STDOUT,
+                                  env={**os.environ, "EURIGRID_OUT": str(place)})
+        if done.returncode:
+            tail = log.read_text().splitlines()[-15:]
+            raise RuntimeError(f"{stamp:%H:%M} (eGon hour {first + h}) failed:\n" + "\n".join(tail))
+        shutil.move(place / f"{args.name}_igm", work / f"{h:02d}")
+        shutil.rmtree(place)
+        print(f"== {stamp:%Y-%m-%d %H:%M}Z: eGon hour {first + h} built", flush=True)
+
+    # The hours side by side, each in its own folder under the same name, so that the
+    # converters give their objects the same ids.
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        try:
+            list(pool.map(build_hour, range(args.hours)))
+        except RuntimeError as failed:
+            pool.shutdown(cancel_futures=True)
+            sys.exit(str(failed))
+
     kept = {}
     for h in range(args.hours):
-        hour = first + h
         stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)
-        print(f"== {stamp:%Y-%m-%d %H:%M}Z: eGon hour {hour}", flush=True)
-        subprocess.run(["./run_all.sh", args.name, "--hour", str(hour), *build],
-                       cwd=Path(__file__).parent, check=True, stdout=subprocess.DEVNULL)
         here = work / f"{h:02d}"
-        shutil.move(built, here)
         shared = {f.relative_to(here): f for f in here.rglob("*.xml") if kind(f) not in STATE}
         if h == 0:
             kept = {rel: digest(f) for rel, f in shared.items()}
@@ -106,7 +133,8 @@ def main():
                 sys.exit(f"{rel} at {stamp:%H:%M} differs from 00:00: the hours do not share it")
             f.unlink()
 
-    # One set: the hour-0 files with every hour's state.
+    # One set: the hour-0 files with every hour's state, in place of any before.
+    shutil.rmtree(built, ignore_errors=True)
     first_dir = work / "00"
     for f in sorted(first_dir.rglob("*.xml")):
         rel = f.relative_to(first_dir)
