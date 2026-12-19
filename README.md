@@ -45,6 +45,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | countries | `countries.py` | a country's buses, lines and transformers from PyPSA-Eur's OSM network; plants from powerplantmatching; load and rooftop solar by population (GeoNames); joined to Germany, and to each other, by the OSM border lines |
 | convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV; the SV with the flows at injections and at each line's and transformer's ends, as solved |
 | locate | `add_gl.py` | GL profile: each substation at its bus's coordinates |
+| dynamics | `add_dy.py` | DY profile: typical machine, exciter, governor and stabilizer models (see below) |
 | split | `split_igms.py` | one IGM per country, one boundary file per border, the common data (see below) |
 
 ## IGMs and boundary
@@ -53,7 +54,7 @@ Like the grid models ENTSO-E's TSOs exchange (and ENTSO-E's ReliCapGrid test
 configuration), a case comes as one individual grid model (IGM) per country,
 with a boundary set where they meet. `out/<name>_igm/`, which the release zip holds:
 
-- `<CC>/`: a country's EQ, SSH, TP, SV and GL, made by `urn:eurigrid:<CC>`;
+- `<CC>/`: a country's EQ, SSH, TP, SV, GL and DY, made by `urn:eurigrid:<CC>`;
 - `boundary/`: one EQ boundary file per border, its boundary points
   (`eu:BoundaryPoint`) and their nodes;
 - `common/`: base voltages, regions and limit types, which every IGM uses.
@@ -67,7 +68,8 @@ solves on its own to the state of the whole, and a `ControlArea` with a
 own lines hold together has an angle reference: the synchronous area's
 slack where the IGM holds it, else its largest generator holding voltage, or,
 in a part without one (Luxembourg, a node between two borders), the boundary
-point it trades most over, its injection holding the voltage. Merged, the two
+point behind its half-line of the least impedance, the same at every hour, its
+injection holding the voltage. Merged, the two
 injections on each boundary point cancel and the IGMs are the whole case
 again; the boundary points' TopologicalNodes are in both neighbours' TP, as in
 ReliCapGrid. The full case: 36 IGMs, 241 boundary points on 64 borders.
@@ -121,6 +123,16 @@ script builds them under one name (the converters' ids follow it).
   others the bus with the most.
 - Loads at cos φ 0.97. Buses with at least 100 MW of controllable generation
   hold 1.03 p.u.; reactive limits ±50 % of that capacity.
+- A bus has one machine per technology (nuclear, lignite, coal, gas, oil,
+  biomass, other, reservoir, run of river, wind on- and offshore, solar), each
+  with its own `GeneratingUnit`: nuclear, hydro, wind, solar, or thermal, with
+  the fuel as its description. The case is solved with one machine per bus,
+  divided afterwards (`split_machines`): the controllable ones share the bus's
+  reactive power and limits by capacity, wind, solar and run of river feed in
+  at no reactive power. Each is the sum of its plants at the bus, not a
+  single block. Wind and solar are `SynchronousMachine`s like the others, told
+  apart by their unit; offshore wind is marked onshore
+  (`WindGeneratingUnit.windGenUnitType`), as cimox knows only "wind".
 - Transformer reactance u_k on the transformer rating (eGon stores u_k / s_nom).
 - With `--min-kv 220`, each 110 kV area's loads and generation move to the
   220/380 kV side of its transformers, split by transformer rating.
@@ -196,6 +208,45 @@ script builds them under one name (the converters' ids follow it).
   at their reactive limits (Sweden, Estonia).
 - Each IGM alone, gridoxide solves to within 0.01 p.u. of the whole case,
   but Sweden's and eastern Denmark's, which pandapower solves.
+
+## Dynamics
+
+`add_dy.py` gives the rotating machines (all but wind and solar) the standard
+models of ENTSO-E's
+[Dynamic Study Model](https://eepublicdownloads.entsoe.eu/clean-documents/Publications/SOC/Continental_Europe/InitialDynamicModel_Handbook_gen.pdf),
+with the parameters of its
+[controller test report](https://eepublicdownloads.entsoe.eu/clean-documents/pre2015/publications/entsoe/RG_SOC_CE/131127_Controller_Test_Report.pdf):
+
+- a round rotor machine, hydro too, and a SEXS exciter for each; rated at its
+  capacity over a power factor of 0.95;
+- a TGOV1 governor (droop 5 %) and a PSS2A stabilizer for those of at least
+  250 MW at their bus that hold its voltage, but for the slack's;
+- inertia by kind of plant, from the IEEE Reliability Test System 1996: hydro
+  3.30 s, nuclear 4.25 s, others 2.55 s on the rating.
+
+These are typical values, the same for every plant, and not tuned to
+measurements. All of a bus's capacity is taken as running, so the case has more
+inertia than the real grid at such an hour. It is for frequency and inter-area
+oscillations in a grid of this shape, not for transient or voltage stability.
+
+## Releases
+
+The [release workflow](.github/workflows/release.yml) builds the Europe case, and
+the same grid over a day, and publishes each as a release of its own: run it
+from the Actions tab, or
+
+```sh
+gh workflow run release.yml                    # both, the day 2035-04-20
+gh workflow run release.yml -f day=2035-01-15  # another day; -f day= for none
+gh workflow run release.yml -f draft=true      # to look at before publishing
+```
+
+The downloaded data is kept between runs, under a key made of the fetch scripts;
+raise the number in `.github/actions/setup/action.yml` for a fresh download.
+
+Every pull request, and `main`, is [checked](.github/workflows/check.yml) by
+building, validating (`validate_case.sh`) and packing three hours of the German
+case the same way.
 
 ## Data and licences
 

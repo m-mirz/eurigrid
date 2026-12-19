@@ -8,14 +8,13 @@ that the date and hour give (eGon2035 counts its 8,760 hours from 1 January,
 read here as UTC). All hours are built under one name, so that the converters
 give their objects the same ids, each in a folder of its own under
 out/<name>_hours/ (run_all.sh with $EURIGRID_OUT), --jobs of them at once; the
-EQ, TP, GL, boundary and common files must come out the same each hour, which is
+EQ, TP, GL, DY, boundary and common files must come out the same each hour, which is
 checked, and are kept once.
 
 Per IGM and hour, the SSH and SV are written as
 out/<name>_igm/<CC>/<name>_<CC>_<yyyymmddThhmmZ>_{SSH,SV}.xml, each with its
 hour as Model.scenarioTime and model ids of its own; each SV depends on its
-hour's SSH, and the TP on the EQ (it depended on the SSH, of which there are
-now 24).
+hour's SSH, and the TP on that of the hour whose SSH stays (--keep).
 """
 import argparse
 import datetime as dt
@@ -92,6 +91,8 @@ def main():
     work = OUT / f"{args.name}_hours"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    digests = {}  # hour -> {shared file: its digest}
+
     def build_hour(h):
         """Hour `h` built in a folder of its own, its IGMs left in work/<hh>."""
         stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)
@@ -105,8 +106,14 @@ def main():
         if done.returncode:
             tail = log.read_text().splitlines()[-15:]
             raise RuntimeError(f"{stamp:%H:%M} (eGon hour {first + h}) failed:\n" + "\n".join(tail))
-        shutil.move(place / f"{args.name}_igm", work / f"{h:02d}")
+        here = work / f"{h:02d}"
+        shutil.move(place / f"{args.name}_igm", here)
         shutil.rmtree(place)
+        shared = [f for f in here.rglob("*.xml") if kind(f) not in STATE]
+        digests[h] = {f.relative_to(here): digest(f) for f in shared}
+        if h:  # hour 0's are kept, if the others' are the same
+            for f in shared:
+                f.unlink()
         print(f"== {stamp:%Y-%m-%d %H:%M}Z: eGon hour {first + h} built", flush=True)
 
     # The hours side by side, each in its own folder under the same name, so that the
@@ -118,24 +125,19 @@ def main():
             pool.shutdown(cancel_futures=True)
             sys.exit(str(failed))
 
-    kept = {}
-    for h in range(args.hours):
+    kept = digests[0]
+    for h in range(1, args.hours):
         stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)
-        here = work / f"{h:02d}"
-        shared = {f.relative_to(here): f for f in here.rglob("*.xml") if kind(f) not in STATE}
-        if h == 0:
-            kept = {rel: digest(f) for rel, f in shared.items()}
-            continue
-        if set(shared) != set(kept):
-            sys.exit(f"{stamp:%H:%M} has other files than 00:00: {sorted(set(shared) ^ set(kept))[:5]}")
-        for rel, f in shared.items():
-            if digest(f) != kept[rel]:
+        if set(digests[h]) != set(kept):
+            sys.exit(f"{stamp:%H:%M} has other files than 00:00: {sorted(set(digests[h]) ^ set(kept))[:5]}")
+        for rel, found in digests[h].items():
+            if found != kept[rel]:
                 sys.exit(f"{rel} at {stamp:%H:%M} differs from 00:00: the hours do not share it")
-            f.unlink()
 
     # One set: the hour-0 files with every hour's state, in place of any before.
     shutil.rmtree(built, ignore_errors=True)
     first_dir = work / "00"
+    keep = f"{dt.datetime.combine(day, dt.time(args.keep)):%Y%m%dT%H%MZ}"
     for f in sorted(first_dir.rglob("*.xml")):
         rel = f.relative_to(first_dir)
         if kind(f) in STATE:
@@ -144,10 +146,9 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         text = f.read_text()
         if kind(f) == "TP":
-            eq = (first_dir / rel).with_name(f.name.replace("_TP.xml", "_EQ.xml"))
             ssh = (first_dir / rel).with_name(f.name.replace("_TP.xml", "_SSH.xml"))
             text = restate(text, header(text).group(1), "1970-01-01T00:00:00Z",
-                           {header(ssh.read_text()).group(1): header(eq.read_text()).group(1)})
+                           {header(ssh.read_text()).group(1): model_id(args.name, "model", f.parent.name, "SSH", keep)})
         target.write_text(text)
     for h in range(args.hours):
         stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)

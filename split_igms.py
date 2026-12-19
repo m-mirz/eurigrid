@@ -3,7 +3,7 @@ set, as the TSOs of ENTSO-E exchange their grid models:
 
     out/<name>_igm/common/<name>_common_EQ.xml        base voltages, regions, limit types
     out/<name>_igm/boundary/<name>_BD_<A>-<B>_EQ.xml  one per border: its boundary points
-    out/<name>_igm/<CC>/<name>_<CC>_{EQ,SSH,TP,SV,GL}.xml
+    out/<name>_igm/<CC>/<name>_<CC>_{EQ,SSH,TP,SV,GL,DY}.xml
 
 build_case.py cut every line between two countries at an X-node in its middle.
 Here each X-node's ConnectivityNode moves to its border's boundary file, with a
@@ -44,6 +44,7 @@ PROFILE = {
     "TP": "http://iec.ch/TC57/ns/CIM/Topology-EU/3.0",
     "SV": "http://iec.ch/TC57/ns/CIM/StateVariables-EU/3.0",
     "GL": "http://iec.ch/TC57/ns/CIM/GeographicalLocation-EU/3.0",
+    "DY": "http://iec.ch/TC57/ns/CIM/Dynamics-EU/1.0",
 }
 COMMON = "common"
 # the property naming the object each kind of object belongs to, so its country
@@ -55,6 +56,8 @@ OWNER = [
     "RegulatingControl.Terminal", "SvPowerFlow.Terminal", "SvStatus.ConductingEquipment",
     "SvSwitch.Switch", "SvVoltage.TopologicalNode", "SvTapStep.TapChanger",
     "Location.PowerSystemResources", "PositionPoint.Location",
+    "SynchronousMachineDynamics.SynchronousMachine", "ExcitationSystemDynamics.SynchronousMachineDynamics",
+    "TurbineGovernorDynamics.SynchronousMachineDynamics", "PowerSystemStabilizerDynamics.ExcitationSystemDynamics",
 ]
 SHARED = {"BaseVoltage", "GeographicalRegion", "OperationalLimitType"}
 BRANCHES = {"ACLineSegment", "PowerTransformer", "SeriesCompensator"}
@@ -165,7 +168,7 @@ def main(cgmes_dir, buses_csv, meta_json):
 
     # --- whose each object is ---
     owner = {}
-    for el in [*case.files["EQ"], *case.tp_def.values(), *case.files["SV"], *case.files["GL"]]:
+    for el in [*case.files["EQ"], *case.tp_def.values(), *case.files["SV"], *case.files["GL"], *case.files["DY"]]:
         for p in OWNER:
             if (r := ref(el, p)) is not None:
                 owner[key(el)] = r
@@ -252,7 +255,7 @@ def main(cgmes_dir, buses_csv, meta_json):
             set_ref(el, "Terminal.ConnectivityNode", moved[k])
         files[(c, prof)].append(el)
 
-    for prof in ("EQ", "SSH", "TP", "GL"):
+    for prof in ("EQ", "SSH", "TP", "GL", "DY"):
         for el in case.files[prof]:
             if local(el.tag) == "CoordinateSystem":
                 continue
@@ -451,8 +454,10 @@ def references(case, codes, files, xnodes, name, whose, injections):
     """Each IGM's angle references: the merged case's own where it lies in the
     IGM, else the largest voltage-holding machine of each part the IGM's own
     branches hold together; and its topological islands. A part without such a
-    machine (Luxembourg, a node between two borders) takes the boundary node it
-    trades most over, its equivalent injection holding the voltage there."""
+    machine (Luxembourg, a node between two borders) takes the boundary node
+    behind its half-line of the least impedance, its equivalent injection
+    holding the voltage there: the same one whatever the hour, as that the
+    injection can hold it is in the EQ, which the hours of a day share."""
     eq = case.eq
     tn_country = {}
     for k, el in case.tp_def.items():
@@ -484,8 +489,17 @@ def references(case, codes, files, xnodes, name, whose, injections):
         s = case.ssh.get(m)
         if s is None or text(s, "RegulatingCondEq.controlEnabled") != "true":
             continue
+        # cimox has every machine at such a bus regulate, wind and solar too: not a reference
+        if float(text(eq[m], "SynchronousMachine.maxQ") or 0) <= float(text(eq[m], "SynchronousMachine.minQ") or 0):
+            continue
         tn = case.tn_of.get(case.terminals[m][0])
         machines[find(tn)].append((float(text(eq[m], "RotatingMachine.ratedS") or 0), m, tn))
+    x_at = {f["tn"]: f for f in xnodes.values()}
+
+    def impedance(c, tn):
+        half = eq[x_at[tn]["halves"][c][0]]
+        return abs(complex(float(text(half, "ACLineSegment.r")), float(text(half, "ACLineSegment.x"))))
+
     for c in codes:
         parts = defaultdict(list)
         for tn, cc in tn_country.items():
@@ -513,7 +527,7 @@ def references(case, codes, files, xnodes, name, whose, injections):
                         if local(e.tag) == "SynchronousMachine.referencePriority":
                             e.text = "1"
                 elif xs:
-                    angle = max(xs, key=lambda t: abs(injections[(c, t)][3]))
+                    angle = min(xs, key=lambda t: (impedance(c, t), t))
                     ei, ssh, kv, _ = injections[(c, angle)]
                     for e in ei:
                         if local(e.tag) == "EquivalentInjection.regulationCapability":
@@ -523,7 +537,7 @@ def references(case, codes, files, xnodes, name, whose, injections):
                             e.text = "true"
                     sub(ssh, "EquivalentInjection.regulationTarget", f"{kv:.4f}")
                     print(f"  {c}: a part of {len(own)} nodes without a machine holding voltage: "
-                          f"its busiest boundary node takes the angle reference")
+                          f"its nearest boundary node takes the angle reference")
                 else:
                     print(f"  {c}: a part of {len(own)} nodes without machine or boundary: no angle reference")
                     continue
@@ -578,11 +592,13 @@ def write(out, name, codes, files, boundary, xnodes):
         auth = f"urn:eurigrid:{c}"
         eq_dep = [common] + [model("BD", b) for b in borders]
         desc = f"{name}: the grid of {c}"
-        ids = {p: model(c, p) for p in ("EQ", "SSH", "TP", "SV", "GL")}
+        ids = {p: model(c, p) for p in ("EQ", "SSH", "TP", "SV", "GL", "DY")}
         deps = {"EQ": eq_dep, "SSH": [ids["EQ"]], "TP": [ids["SSH"]], "SV": [ids["TP"], ids["SSH"]],
-                "GL": [ids["EQ"]]}
+                "GL": [ids["EQ"]], "DY": [ids["EQ"]]}
         for p in ids:
             els = files[(c, p)]
+            if p == "DY" and not els:  # no rotating machine (Luxembourg)
+                continue
             if p == "GL":
                 cs = new_id(name, c, "coordinate system")
                 el = obj("CoordinateSystem", cs)

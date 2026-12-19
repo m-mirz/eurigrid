@@ -1,0 +1,30 @@
+# Builds, validates and packs three hours of the German case, the way a release is made.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  germany:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Build
+        env:
+          OMP_NUM_THREADS: 1
+        run: .venv/bin/python make_day.py de_ehv_day 2035-04-20 --hours 3 --keep 1 -- --min-kv 220
+      - name: Validate
+        run: ./validate_case.sh de_ehv_day
+      - name: Pack
+        run: ./release_case.sh de_ehv_day germany-day

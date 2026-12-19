@@ -1,0 +1,33 @@
+name: Set up a build
+description: Python with the requirements in .venv, the source data in data/, and cimox as $CIMOX
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.14"
+        cache: pip
+    - shell: bash
+      env:
+        CIMOX_VERSION: v0.8.2
+        CIMOX_SHA256: b07711e26ea81b856399e06db4b44d90189812b2b0548e231de813a642a5bd2e
+      run: |
+        python -m venv .venv
+        .venv/bin/pip install -r requirements.txt
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/cimox" \
+          "https://github.com/m-mirz/cimoxide/releases/download/$CIMOX_VERSION/cimox-linux-amd64"
+        echo "$CIMOX_SHA256  $RUNNER_TEMP/cimox" | sha256sum --check
+        chmod +x "$RUNNER_TEMP/cimox"
+        echo "CIMOX=$RUNNER_TEMP/cimox" >> "$GITHUB_ENV"
+    # Kept between runs; raise the number for a fresh download. A run on main keeps it for all
+    # branches, one on a pull request for that alone.
+    - id: data
+      uses: actions/cache@v4
+      with:
+        path: data
+        key: data-1-${{ hashFiles('fetch_egon.py', 'fetch_countries.py', 'countries.py') }}
+    - if: steps.data.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        .venv/bin/python fetch_egon.py
+        .venv/bin/python fetch_countries.py

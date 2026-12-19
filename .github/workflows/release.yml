@@ -1,0 +1,89 @@
+# Builds the Europe case and the same grid over a day, and publishes each as a release.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      day:
+        description: The day to build, yyyy-mm-dd (its hours are eGon2035's); empty for none
+        type: string
+        default: "2035-04-20"
+      draft:
+        description: Leave the releases as drafts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  CASE: --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT,NO,SE,FI,GB,IE
+
+jobs:
+  data:  # once, for both builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+  build:
+    needs: data
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      matrix:
+        label: ${{ fromJSON(inputs.day != '' && '["europe", "europe-day"]' || '["europe"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Build the case
+        if: matrix.label == 'europe'
+        run: ./run_all.sh de_eu $CASE
+      - name: Build the day
+        if: matrix.label == 'europe-day'
+        env:
+          DAY: ${{ inputs.day }}
+          OMP_NUM_THREADS: 1
+        run: .venv/bin/python make_day.py de_eu_day "$DAY" -- $CASE
+      - name: Validate
+        run: ./validate_case.sh ${{ matrix.label == 'europe' && 'de_eu' || 'de_eu_day' }}
+      - name: Pack
+        run: ./release_case.sh ${{ matrix.label == 'europe' && 'de_eu' || 'de_eu_day' }} ${{ matrix.label }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: |
+            out/eurigrid-${{ matrix.label }}-cgmes.zip
+            out/eurigrid-${{ matrix.label }}-NOTICE.md
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DAY: ${{ inputs.day }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          today=$(date -u +%F)
+          publish() { # label, title, whether it is the latest
+            sha256sum "eurigrid-$1-cgmes.zip" | tee -a "$GITHUB_STEP_SUMMARY"
+            gh release create "$1-$today" "eurigrid-$1-cgmes.zip" --target "$GITHUB_SHA" \
+              --title "$2" --notes-file "eurigrid-$1-NOTICE.md" --latest="$3" --draft="$DRAFT"
+          }
+          if [ -n "$DAY" ]; then
+            publish europe-day "Europe, a day ($DAY), $today" false
+          fi
+          publish europe "Europe case, $today" true
