@@ -241,8 +241,12 @@ gh workflow run release.yml -f day=2035-01-15  # another day; -f day= for none
 gh workflow run release.yml -f draft=true      # to look at before publishing
 ```
 
-It keeps the downloaded data between runs, under a key made of the fetch scripts;
-change `DATA_VERSION` in it for a fresh download.
+The downloaded data is kept between runs, under a key made of the fetch scripts;
+raise the number in `.github/actions/setup/action.yml` for a fresh download.
+
+Every pull request, and `main`, is [checked](.github/workflows/check.yml) by
+building, validating (`validate_case.sh`) and packing three hours of the German
+case the same way.
 
 ## Data and licences
 

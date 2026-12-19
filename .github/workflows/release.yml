@@ -19,36 +19,15 @@ permissions:
 concurrency: release
 
 env:
-  CIMOX_VERSION: v0.8.2
-  CIMOX_SHA256: b07711e26ea81b856399e06db4b44d90189812b2b0548e231de813a642a5bd2e
-  DATA_VERSION: 1
   CASE: --min-kv 220 --countries AT,CH,FR,NL,BE,LU,DK,PL,CZ,ES,PT,IT,SI,SK,HU,HR,BA,RS,ME,XK,MK,AL,GR,BG,RO,UA,MD,EE,LV,LT,NO,SE,FI,GB,IE
 
 jobs:
-  data:
+  data:  # once, for both builds
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    outputs:
-      key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
-      - id: key
-        run: echo "key=data-$DATA_VERSION-${{ hashFiles('fetch_egon.py', 'fetch_countries.py', 'countries.py') }}" >> "$GITHUB_OUTPUT"
-      - id: cache
-        uses: actions/cache@v4
-        with:
-          path: data
-          key: ${{ steps.key.outputs.key }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-          cache: pip
-      - if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          pip install -r requirements.txt
-          python fetch_egon.py
-          python fetch_countries.py
+      - uses: ./.github/actions/setup
 
   build:
     needs: data
@@ -59,24 +38,7 @@ jobs:
         label: ${{ fromJSON(inputs.day != '' && '["europe", "europe-day"]' || '["europe"]') }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-          cache: pip
-      - uses: actions/cache/restore@v4
-        with:
-          path: data
-          key: ${{ needs.data.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Install
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install -r requirements.txt
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cimox" \
-            "https://github.com/m-mirz/cimoxide/releases/download/$CIMOX_VERSION/cimox-linux-amd64"
-          echo "$CIMOX_SHA256  $RUNNER_TEMP/cimox" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/cimox"
-          echo "CIMOX=$RUNNER_TEMP/cimox" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup
       - name: Build the case
         if: matrix.label == 'europe'
         run: ./run_all.sh de_eu $CASE
@@ -87,14 +49,7 @@ jobs:
           OMP_NUM_THREADS: 1
         run: .venv/bin/python make_day.py de_eu_day "$DAY" -- $CASE
       - name: Validate
-        # Stops on any violation but those of the country codes: the validator's list lacks some
-        env:
-          SILENCE: eqbdu:BoundaryPoint.fromEndIsoCode-valueValidity,eqbdu:BoundaryPoint.toEndIsoCode-valueValidity
-          IGM: ${{ matrix.label == 'europe' && 'out/de_eu_igm' || 'out/de_eu_day_igm' }}
-        run: |
-          find "$IGM" -name '*.xml' -print0 | xargs -0 -x -n 1000 "$CIMOX" validate --silence "$SILENCE" --format json > findings.json
-          jq -r '[.. | objects | select(.rule_id?)] | group_by(.severity + .rule_id)[] | "\(length) \(.[0].severity) \(.[0].rule_id)"' findings.json
-          jq -e '[.. | objects | select(.severity? == "sh:Violation")] | length == 0' findings.json
+        run: ./validate_case.sh ${{ matrix.label == 'europe' && 'de_eu' || 'de_eu_day' }}
       - name: Pack
         run: ./release_case.sh ${{ matrix.label == 'europe' && 'de_eu' || 'de_eu_day' }} ${{ matrix.label }}
       - uses: actions/upload-artifact@v4
