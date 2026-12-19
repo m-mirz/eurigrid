@@ -229,6 +229,21 @@ measurements. All of a bus's capacity is taken as running, so the case has more
 inertia than the real grid at such an hour. It is for frequency and inter-area
 oscillations in a grid of this shape, not for transient or voltage stability.
 
+## Releases
+
+The [release workflow](.github/workflows/release.yml) builds the Europe case, and
+the same grid over a day, and publishes each as a release of its own: run it
+from the Actions tab, or
+
+```sh
+gh workflow run release.yml                    # both, the day 2035-04-20
+gh workflow run release.yml -f day=2035-01-15  # another day; -f day= for none
+gh workflow run release.yml -f draft=true      # to look at before publishing
+```
+
+It keeps the downloaded data between runs, under a key made of the fetch scripts;
+change `DATA_VERSION` in it for a fresh download.
+
 ## Data and licences
 
 The code is under the Apache License 2.0. The grid data comes from the
