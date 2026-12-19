@@ -19,6 +19,7 @@ Open Energy Platform (see fetch_egon.py). Simplifications:
 - transformer reactances: eGon stores u_k / s_nom (1 MVA base); we use u_k
   on the transformer's rating, plus a small resistance
 - buses with at least PV_MIN_MW of controllable capacity hold their voltage
+- one machine per bus and technology, divided after the solution
 - each line between two countries is cut at an X-node (boundary point) in
   its middle, where split_igms.py later splits the case into one IGM per country
 
@@ -41,6 +42,27 @@ DATA = Path(__file__).parent / "data"
 OUT = Path(os.environ.get("EURIGRID_OUT") or Path(__file__).parent / "out")
 
 RENEWABLE = {"solar", "solar_rooftop", "wind_onshore", "wind_offshore", "run_of_river"}
+# carrier -> (technology, MATPOWER genfuel): one machine per bus and technology. cimox makes
+# a unit of its own class of hydro, wind, solar and nuclear, and a thermal one of the others.
+TECHNOLOGY = {
+    "nuclear": ("nuclear", "nuclear"),
+    "lignite": ("lignite", "lignite"),
+    "coal": ("coal", "coal"),
+    "oil": ("oil", "oil"),
+    "OCGT": ("gas", "ng"),
+    "central_gas_CHP": ("gas", "ng"),
+    "industrial_gas_CHP": ("gas", "ng"),
+    "biomass": ("biomass", "biomass"),
+    "central_biomass_CHP": ("biomass", "biomass"),
+    "industrial_biomass_CHP": ("biomass", "biomass"),
+    "others": ("other", "other"),
+    "reservoir": ("reservoir", "hydro"),
+    "run_of_river": ("run of river", "hydro"),
+    "wind_onshore": ("wind onshore", "wind"),
+    "wind_offshore": ("wind offshore", "wind"),
+    "solar": ("solar", "solar"),
+    "solar_rooftop": ("solar", "solar"),
+}
 COS_PHI_LOAD = 0.97
 PV_MIN_MW = 100.0
 Q_RANGE = 0.5  # q limits as share of controllable capacity
@@ -409,7 +431,8 @@ def build(bus, line, trafo, load, gen):
     for b, p in load.groupby("bus").p.sum().items():
         pp.create_load(net, pbus[b], p_mw=p, q_mvar=p * tan_phi, name=f"load {b}")
 
-    # one machine per bus and kind: controllable buses hold voltage
+    # one machine per bus for the solution (split_machines divides it by technology
+    # afterwards): controllable buses hold voltage
     ren = gen.carrier.isin(RENEWABLE)
     ctl_cap = gen[~ren].groupby("bus").p_nom.sum()
     pv_buses = set(ctl_cap[ctl_cap >= PV_MIN_MW].index)
@@ -446,6 +469,57 @@ def build(bus, line, trafo, load, gen):
     return net
 
 
+def split_machines(net, gen):
+    """Divide each bus's machine in the solved net into one per technology, the
+    bus's injection and so the solution unchanged. Where the bus holds voltage,
+    its controllable technologies do, and share its reactive power and limits,
+    and what the solution added to the schedule (the slack), by capacity; wind,
+    solar and run of river feed in their schedule at no reactive power, as
+    every machine does elsewhere."""
+    unknown = set(gen.carrier) - set(TECHNOLOGY)
+    if unknown:
+        raise ValueError(f"no technology for carriers {sorted(unknown)}")
+    g = gen.assign(tech=gen.carrier.map(lambda c: TECHNOLOGY[c][0]),
+                   fuel=gen.carrier.map(lambda c: TECHNOLOGY[c][1]),
+                   ctl=~gen.carrier.isin(RENEWABLE))
+    tech = g.groupby(["bus", "tech"], as_index=False).agg(
+        fuel=("fuel", "first"), ctl=("ctl", "first"), p=("p", "sum"), p_nom=("p_nom", "sum"))
+    tech = tech[tech.p_nom > 0]
+    held = net.gen.join(net.res_gen[["p_mw", "q_mvar"]], rsuffix="_solved").set_index("bus")
+    before = pd.concat([held.p_mw_solved, net.sgen.set_index("bus").p_mw]).groupby(level=0).sum()
+    net.gen.drop(net.gen.index, inplace=True)
+    net.sgen.drop(net.sgen.index, inplace=True)
+    res_gen, res_sgen = {}, {}
+    for b, ts in tech.groupby("bus"):
+        h = held.loc[b] if b in held.index else None
+        holds = ts.ctl & (h is not None)
+        cap = ts.p_nom[holds].sum()
+        largest = ts.p_nom[holds].idxmax() if holds.any() else None
+        for i, t in ts.iterrows():
+            kw = dict(sn_mva=t.p_nom, name=f"{t.tech} {b}", fuel=t.fuel)
+            if holds[i]:
+                share = t.p_nom / cap
+                p = t.p + share * (h.p_mw_solved - ts.p.sum())
+                # pandapower takes one slack machine a bus
+                k = pp.create_gen(
+                    net, b, p_mw=p, vm_pu=h.vm_pu, slack=bool(h.slack) and i == largest,
+                    max_q_mvar=share * h.max_q_mvar, min_q_mvar=share * h.min_q_mvar,
+                    max_p_mw=t.p_nom, min_p_mw=0.0, **kw)
+                res_gen[k] = dict(p_mw=p, q_mvar=share * h.q_mvar, va_degree=net.res_bus.va_degree[b],
+                                  vm_pu=net.res_bus.vm_pu[b])
+            else:
+                k = pp.create_sgen(net, b, p_mw=t.p, q_mvar=0.0, **kw)
+                res_sgen[k] = dict(p_mw=t.p, q_mvar=0.0)
+    net.res_gen = pd.DataFrame.from_dict(res_gen, orient="index")
+    net.res_sgen = pd.DataFrame.from_dict(res_sgen, orient="index")
+    after = pd.concat([net.res_gen.p_mw.groupby(net.gen.bus).sum(),
+                       net.sgen.groupby("bus").p_mw.sum()]).groupby(level=0).sum()
+    off = after.sub(before, fill_value=0.0).abs().max()
+    if off > 1e-6:
+        raise AssertionError(f"splitting the machines moved a bus's injection by {off:g} MW")
+    print(f"machines by technology: {len(net.gen)} holding voltage, {len(net.sgen)} not")
+
+
 def write_matpower(net, path, base_mva=100.0):
     """Write the solved net as a MATPOWER case (bus numbers = eGon bus ids)."""
     rb = net.res_bus
@@ -470,12 +544,14 @@ def write_matpower(net, path, base_mva=100.0):
             f"\t{g.bus}\t{r.p_mw:.4f}\t{r.q_mvar:.4f}\t{g.max_q_mvar:.4f}\t{g.min_q_mvar:.4f}"
             f"\t{g.vm_pu:.4f}\t{g.sn_mva:.4f}\t1\t{g.max_p_mw:.4f}\t0;"
         )
-        fuel.append(f"\t'{g['name'].split(', ')[0]}';")
+        fuel.append(f"\t'{g.fuel}';")
+    # MATPOWER has a bus hold the setpoint of its last machine: all of a bus state the same
+    v_set = net.gen.groupby("bus").vm_pu.first()
     for i, g in net.sgen.iterrows():
         gen_rows.append(
-            f"\t{g.bus}\t{g.p_mw:.4f}\t0\t0\t0\t1\t{g.sn_mva:.4f}\t1\t{g.sn_mva:.4f}\t0;"
+            f"\t{g.bus}\t{g.p_mw:.4f}\t0\t0\t0\t{v_set.get(g.bus, 1.0):.4f}\t{g.sn_mva:.4f}\t1\t{g.sn_mva:.4f}\t0;"
         )
-        fuel.append(f"\t'{g['name'].split(', ')[0]}';")
+        fuel.append(f"\t'{g.fuel}';")
     # Each branch's flow as solved, MW and Mvar into it at each end (MATPOWER's PF QF PT QT), so
     # that the CGMES SV holds flows at line and transformer ends too, not only at injections.
     br = []
@@ -588,6 +664,8 @@ def main():
           f"losses {net.res_line.pl_mw.sum() + net.res_trafo.pl_mw.sum():.0f} MW")
     print(f"line loading > 100 %: {(net.res_line.loading_percent > 100).sum()}, "
           f"trafo > 100 %: {(net.res_trafo.loading_percent > 100).sum()}")
+
+    split_machines(net, gen)
 
     OUT.mkdir(exist_ok=True)
     pp.to_json(net, OUT / f"{args.name}.json")

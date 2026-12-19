@@ -484,6 +484,9 @@ def references(case, codes, files, xnodes, name, whose, injections):
         s = case.ssh.get(m)
         if s is None or text(s, "RegulatingCondEq.controlEnabled") != "true":
             continue
+        # cimox has every machine at such a bus regulate, wind and solar too: not a reference
+        if float(text(eq[m], "SynchronousMachine.maxQ") or 0) <= float(text(eq[m], "SynchronousMachine.minQ") or 0):
+            continue
         tn = case.tn_of.get(case.terminals[m][0])
         machines[find(tn)].append((float(text(eq[m], "RotatingMachine.ratedS") or 0), m, tn))
     for c in codes:

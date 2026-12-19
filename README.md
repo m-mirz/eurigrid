@@ -121,6 +121,16 @@ script builds them under one name (the converters' ids follow it).
   others the bus with the most.
 - Loads at cos φ 0.97. Buses with at least 100 MW of controllable generation
   hold 1.03 p.u.; reactive limits ±50 % of that capacity.
+- A bus has one machine per technology (nuclear, lignite, coal, gas, oil,
+  biomass, other, reservoir, run of river, wind on- and offshore, solar), each
+  with its own `GeneratingUnit`: nuclear, hydro, wind, solar, or thermal, with
+  the fuel as its description. The case is solved with one machine per bus,
+  divided afterwards (`split_machines`): the controllable ones share the bus's
+  reactive power and limits by capacity, wind, solar and run of river feed in
+  at no reactive power. Each is the sum of its plants at the bus, not a
+  single block. Wind and solar are `SynchronousMachine`s like the others, told
+  apart by their unit; offshore wind is marked onshore
+  (`WindGeneratingUnit.windGenUnitType`), as cimox knows only "wind".
 - Transformer reactance u_k on the transformer rating (eGon stores u_k / s_nom).
 - With `--min-kv 220`, each 110 kV area's loads and generation move to the
   220/380 kV side of its transformers, split by transformer rating.
