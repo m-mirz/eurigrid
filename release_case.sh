@@ -29,7 +29,7 @@ cat > "$notice" <<EOF
 Built by eurigrid (https://github.com/m-mirz/eurigrid) at commit ${commit},
 as the TSOs exchange their models: one IGM per country (EQ, SSH, TP, SV with
 the solved AC power flow, GL, and DY with typical dynamic models, not the
-plants' own and not tuned), in a folder of its own; one boundary file per
+plants' own), in a folder of its own; one boundary file per
 border (boundary/); base voltages, regions and limit types (common/). Each IGM
 solves on its own; all of them, with the boundary and common files, merge to
 the whole case. See the README there for what the case is and how it is

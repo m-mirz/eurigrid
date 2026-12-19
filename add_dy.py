@@ -16,8 +16,8 @@ Which machine gets what follows from the equipment alone, so that the hours of a
 day share the file. A governor's base is ratedS times ratedPowerFactor, which this
 adds to the EQ.
 
-These are typical values, not those of the plants, and not tuned: a case with them
-shows how a grid of this shape can swing, not how the real one does.
+These are typical values, not those of the plants. Only the droop of Continental Europe's
+governors is tuned, to the frequency measured after a plant outage in Spain: see DROOP_CE.
 
     python add_dy.py out/de_ehv_cgmes
 """
@@ -55,7 +55,15 @@ MACHINE = {  # tables 1 and 2, per unit on ratedS, open circuit time constants i
     "SynchronousMachineTimeConstantReactance.xQuadSync": 1.8,
     "SynchronousMachineTimeConstantReactance.xQuadTrans": 0.5,
 }
-GOVERNOR = {"r": 0.05, "t1": 0.5, "t2": 3, "t3": 10, "dt": 0,  # table 3
+DROOP = 0.05  # table 3
+# For Continental Europe. With table 3's, the Europe case settles 6 mHz low after losing 1 GW in
+# Spain: all capacity counts as running and responds. Measured in October 2011 were 26 mHz
+# (Semerow et al., "Dynamic Study Model for the Interconnected Power System of Continental Europe
+# in Different Simulation Tools", 2015), to which ENTSO-E raised its model's droop too. The other
+# areas keep table 3's: no measurement of theirs is at hand, and with this one losing 385 MW in
+# Ireland takes its frequency down by more than 1 Hz.
+DROOP_CE = 0.23
+GOVERNOR = {"t1": 0.5, "t2": 3, "t3": 10, "dt": 0,  # table 3
             # table 3 has 0 and 1; the handbook wants no controller to start at a limit, and
             # gives 1.05 for it. The same margin below, for the plants standing at 0 MW.
             "vmin": -0.05, "vmax": 1.05}
@@ -93,11 +101,24 @@ def ref(body, prop):
     return m.group(1) if m else None
 
 
-def slack_machines(eq, tp, sv):
-    """The machines at the angle references of the case's synchronous areas."""
-    refs = set(re.findall(r'<cim:TopologicalIsland.AngleRefTopologicalNode rdf:resource="#_([^"]+)"', sv))
-    at = {t for t, b in objects(tp, "Terminal", "about").items() if ref(b, "Terminal.TopologicalNode") in refs}
-    return {ref(b, "Terminal.ConductingEquipment") for t, b in objects(eq, "Terminal").items() if t in at}
+def places(eq, tp, sv):
+    """The machines at the angle references of the case's synchronous areas, and those in
+    Continental Europe: the area Germany is in."""
+    at = {t: ref(b, "Terminal.TopologicalNode") for t, b in objects(tp, "Terminal", "about").items()}
+    machines = {k: value(b, "IdentifiedObject.name") for k, b in objects(eq, "SynchronousMachine").items()}
+    node = {}
+    for t, b in objects(eq, "Terminal").items():
+        k = ref(b, "Terminal.ConductingEquipment")
+        if k in machines:
+            node[k] = at[t]
+    german = {node[k] for k, name in machines.items() if name.startswith("DE ")}
+    refs, continent = set(), set()
+    for body in objects(sv, "TopologicalIsland").values():
+        refs.add(ref(body, "TopologicalIsland.AngleRefTopologicalNode"))
+        nodes = set(re.findall(r'<cim:TopologicalIsland.TopologicalNodes rdf:resource="#_([^"]+)"', body))
+        if nodes & german:
+            continent |= nodes
+    return {k for k, n in node.items() if n in refs}, {k for k, n in node.items() if n in continent}
 
 
 def main(cgmes_dir):
@@ -105,7 +126,7 @@ def main(cgmes_dir):
     sibling = lambda profile: eq_path.with_name(eq_path.name.replace("_EQ.xml", f"_{profile}.xml"))
     eq = eq_path.read_text()
     eq_model = re.search(r'<md:FullModel rdf:about="([^"]+)"', eq).group(1)
-    slack = slack_machines(eq, sibling("TP").read_text(), sibling("SV").read_text())
+    slack, continent = places(eq, sibling("TP").read_text(), sibling("SV").read_text())
     units = {}
     for cls in sorted(set(re.findall(r"<cim:(\w+GeneratingUnit) rdf:ID", eq))):
         for k, body in objects(eq, cls).items():
@@ -164,7 +185,8 @@ def main(cgmes_dir):
             continue
         governed += 1
         add("GovSteam0", uid("governor", sm), f"{name} governor",
-            {"mwbase": f"{rated * POWER_FACTOR:.6f}", **GOVERNOR},
+            {"mwbase": f"{rated * POWER_FACTOR:.6f}", "r": DROOP_CE if sm in continent else DROOP,
+             **GOVERNOR},
             {"TurbineGovernorDynamics.SynchronousMachineDynamics": machine})
         add("PssIEEE2B", uid("stabilizer", sm), f"{name} stabilizer", STABILIZER,
             {"PowerSystemStabilizerDynamics.ExcitationSystemDynamics": exciter,
