@@ -67,7 +67,8 @@ solves on its own to the state of the whole, and a `ControlArea` with a
 own lines hold together has an angle reference: the synchronous area's
 slack where the IGM holds it, else its largest generator holding voltage, or,
 in a part without one (Luxembourg, a node between two borders), the boundary
-point it trades most over, its injection holding the voltage. Merged, the two
+point behind its half-line of the least impedance, the same at every hour, its
+injection holding the voltage. Merged, the two
 injections on each boundary point cancel and the IGMs are the whole case
 again; the boundary points' TopologicalNodes are in both neighbours' TP, as in
 ReliCapGrid. The full case: 36 IGMs, 241 boundary points on 64 borders.

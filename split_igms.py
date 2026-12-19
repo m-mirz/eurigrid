@@ -451,8 +451,10 @@ def references(case, codes, files, xnodes, name, whose, injections):
     """Each IGM's angle references: the merged case's own where it lies in the
     IGM, else the largest voltage-holding machine of each part the IGM's own
     branches hold together; and its topological islands. A part without such a
-    machine (Luxembourg, a node between two borders) takes the boundary node it
-    trades most over, its equivalent injection holding the voltage there."""
+    machine (Luxembourg, a node between two borders) takes the boundary node
+    behind its half-line of the least impedance, its equivalent injection
+    holding the voltage there: the same one whatever the hour, as that the
+    injection can hold it is in the EQ, which the hours of a day share."""
     eq = case.eq
     tn_country = {}
     for k, el in case.tp_def.items():
@@ -489,6 +491,12 @@ def references(case, codes, files, xnodes, name, whose, injections):
             continue
         tn = case.tn_of.get(case.terminals[m][0])
         machines[find(tn)].append((float(text(eq[m], "RotatingMachine.ratedS") or 0), m, tn))
+    x_at = {f["tn"]: f for f in xnodes.values()}
+
+    def impedance(c, tn):
+        half = eq[x_at[tn]["halves"][c][0]]
+        return abs(complex(float(text(half, "ACLineSegment.r")), float(text(half, "ACLineSegment.x"))))
+
     for c in codes:
         parts = defaultdict(list)
         for tn, cc in tn_country.items():
@@ -516,7 +524,7 @@ def references(case, codes, files, xnodes, name, whose, injections):
                         if local(e.tag) == "SynchronousMachine.referencePriority":
                             e.text = "1"
                 elif xs:
-                    angle = max(xs, key=lambda t: abs(injections[(c, t)][3]))
+                    angle = min(xs, key=lambda t: (impedance(c, t), t))
                     ei, ssh, kv, _ = injections[(c, angle)]
                     for e in ei:
                         if local(e.tag) == "EquivalentInjection.regulationCapability":
@@ -526,7 +534,7 @@ def references(case, codes, files, xnodes, name, whose, injections):
                             e.text = "true"
                     sub(ssh, "EquivalentInjection.regulationTarget", f"{kv:.4f}")
                     print(f"  {c}: a part of {len(own)} nodes without a machine holding voltage: "
-                          f"its busiest boundary node takes the angle reference")
+                          f"its nearest boundary node takes the angle reference")
                 else:
                     print(f"  {c}: a part of {len(own)} nodes without machine or boundary: no angle reference")
                     continue
