@@ -14,8 +14,7 @@ checked, and are kept once.
 Per IGM and hour, the SSH and SV are written as
 out/<name>_igm/<CC>/<name>_<CC>_<yyyymmddThhmmZ>_{SSH,SV}.xml, each with its
 hour as Model.scenarioTime and model ids of its own; each SV depends on its
-hour's SSH, and the TP on the EQ (it depended on the SSH, of which there are
-now 24).
+hour's SSH, and the TP on that of the hour whose SSH stays (--keep).
 """
 import argparse
 import datetime as dt
@@ -138,6 +137,7 @@ def main():
     # One set: the hour-0 files with every hour's state, in place of any before.
     shutil.rmtree(built, ignore_errors=True)
     first_dir = work / "00"
+    keep = f"{dt.datetime.combine(day, dt.time(args.keep)):%Y%m%dT%H%MZ}"
     for f in sorted(first_dir.rglob("*.xml")):
         rel = f.relative_to(first_dir)
         if kind(f) in STATE:
@@ -146,10 +146,9 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         text = f.read_text()
         if kind(f) == "TP":
-            eq = (first_dir / rel).with_name(f.name.replace("_TP.xml", "_EQ.xml"))
             ssh = (first_dir / rel).with_name(f.name.replace("_TP.xml", "_SSH.xml"))
             text = restate(text, header(text).group(1), "1970-01-01T00:00:00Z",
-                           {header(ssh.read_text()).group(1): header(eq.read_text()).group(1)})
+                           {header(ssh.read_text()).group(1): model_id(args.name, "model", f.parent.name, "SSH", keep)})
         target.write_text(text)
     for h in range(args.hours):
         stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)
