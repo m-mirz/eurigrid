@@ -45,6 +45,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | countries | `countries.py` | a country's buses, lines and transformers from PyPSA-Eur's OSM network; plants from powerplantmatching; load and rooftop solar by population (GeoNames); joined to Germany, and to each other, by the OSM border lines |
 | convert | `cimox convert` | MATPOWER to CGMES EQ, SSH, TP, SV; the SV with the flows at injections and at each line's and transformer's ends, as solved |
 | locate | `add_gl.py` | GL profile: each substation at its bus's coordinates |
+| dynamics | `add_dy.py` | DY profile: typical machine, exciter, governor and stabilizer models (see below) |
 | split | `split_igms.py` | one IGM per country, one boundary file per border, the common data (see below) |
 
 ## IGMs and boundary
@@ -53,7 +54,7 @@ Like the grid models ENTSO-E's TSOs exchange (and ENTSO-E's ReliCapGrid test
 configuration), a case comes as one individual grid model (IGM) per country,
 with a boundary set where they meet. `out/<name>_igm/`, which the release zip holds:
 
-- `<CC>/`: a country's EQ, SSH, TP, SV and GL, made by `urn:eurigrid:<CC>`;
+- `<CC>/`: a country's EQ, SSH, TP, SV, GL and DY, made by `urn:eurigrid:<CC>`;
 - `boundary/`: one EQ boundary file per border, its boundary points
   (`eu:BoundaryPoint`) and their nodes;
 - `common/`: base voltages, regions and limit types, which every IGM uses.
@@ -207,6 +208,26 @@ script builds them under one name (the converters' ids follow it).
   at their reactive limits (Sweden, Estonia).
 - Each IGM alone, gridoxide solves to within 0.01 p.u. of the whole case,
   but Sweden's and eastern Denmark's, which pandapower solves.
+
+## Dynamics
+
+`add_dy.py` gives the rotating machines (all but wind and solar) the standard
+models of ENTSO-E's
+[Dynamic Study Model](https://eepublicdownloads.entsoe.eu/clean-documents/Publications/SOC/Continental_Europe/InitialDynamicModel_Handbook_gen.pdf),
+with the parameters of its
+[controller test report](https://eepublicdownloads.entsoe.eu/clean-documents/pre2015/publications/entsoe/RG_SOC_CE/131127_Controller_Test_Report.pdf):
+
+- a round rotor machine, hydro too, and a SEXS exciter for each; rated at its
+  capacity over a power factor of 0.95;
+- a TGOV1 governor (droop 5 %) and a PSS2A stabilizer for those of at least
+  250 MW at their bus that hold its voltage, but for the slack's;
+- inertia by kind of plant, from the IEEE Reliability Test System 1996: hydro
+  3.30 s, nuclear 4.25 s, others 2.55 s on the rating.
+
+These are typical values, the same for every plant, and not tuned to
+measurements. All of a bus's capacity is taken as running, so the case has more
+inertia than the real grid at such an hour. It is for frequency and inter-area
+oscillations in a grid of this shape, not for transient or voltage stability.
 
 ## Data and licences
 

@@ -63,7 +63,9 @@ TECHNOLOGY = {
     "solar": ("solar", "solar"),
     "solar_rooftop": ("solar", "solar"),
 }
+CONVERTERS = {"wind onshore", "wind offshore", "solar"}
 COS_PHI_LOAD = 0.97
+COS_PHI_MACHINE = 0.95  # rated power factor of the rotating machines, as add_dy.py's
 PV_MIN_MW = 100.0
 Q_RANGE = 0.5  # q limits as share of controllable capacity
 V_SET = {110: 1.03, 220: 1.03, 380: 1.03}  # one level: stiff transformers make setpoint gaps fight
@@ -496,7 +498,8 @@ def split_machines(net, gen):
         cap = ts.p_nom[holds].sum()
         largest = ts.p_nom[holds].idxmax() if holds.any() else None
         for i, t in ts.iterrows():
-            kw = dict(sn_mva=t.p_nom, name=f"{t.tech} {b}", fuel=t.fuel)
+            sn = t.p_nom if t.tech in CONVERTERS else t.p_nom / COS_PHI_MACHINE
+            kw = dict(sn_mva=sn, name=f"{t.tech} {b}", fuel=t.fuel)
             if holds[i]:
                 share = t.p_nom / cap
                 p = t.p + share * (h.p_mw_solved - ts.p.sum())
@@ -508,7 +511,7 @@ def split_machines(net, gen):
                 res_gen[k] = dict(p_mw=p, q_mvar=share * h.q_mvar, va_degree=net.res_bus.va_degree[b],
                                   vm_pu=net.res_bus.vm_pu[b])
             else:
-                k = pp.create_sgen(net, b, p_mw=t.p, q_mvar=0.0, **kw)
+                k = pp.create_sgen(net, b, p_mw=t.p, q_mvar=0.0, max_p_mw=t.p_nom, **kw)
                 res_sgen[k] = dict(p_mw=t.p, q_mvar=0.0)
     net.res_gen = pd.DataFrame.from_dict(res_gen, orient="index")
     net.res_sgen = pd.DataFrame.from_dict(res_sgen, orient="index")
@@ -549,7 +552,7 @@ def write_matpower(net, path, base_mva=100.0):
     v_set = net.gen.groupby("bus").vm_pu.first()
     for i, g in net.sgen.iterrows():
         gen_rows.append(
-            f"\t{g.bus}\t{g.p_mw:.4f}\t0\t0\t0\t{v_set.get(g.bus, 1.0):.4f}\t{g.sn_mva:.4f}\t1\t{g.sn_mva:.4f}\t0;"
+            f"\t{g.bus}\t{g.p_mw:.4f}\t0\t0\t0\t{v_set.get(g.bus, 1.0):.4f}\t{g.sn_mva:.4f}\t1\t{g.max_p_mw:.4f}\t0;"
         )
         fuel.append(f"\t'{g.fuel}';")
     # Each branch's flow as solved, MW and Mvar into it at each end (MATPOWER's PF QF PT QT), so
