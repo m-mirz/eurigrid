@@ -219,15 +219,34 @@ with the parameters of its
 
 - a round rotor machine, hydro too, and a SEXS exciter for each; rated at its
   capacity over a power factor of 0.95;
-- a TGOV1 governor (droop 5 %) and a PSS2A stabilizer for those of at least
-  250 MW at their bus that hold its voltage, but for the slack's;
+- a TGOV1 governor (droop 5 %, in Continental Europe 23 %, see below) and a
+  PSS2A stabilizer for those of at least 250 MW at their bus that hold its
+  voltage, but for the slack's;
 - inertia by kind of plant, from the IEEE Reliability Test System 1996: hydro
   3.30 s, nuclear 4.25 s, others 2.55 s on the rating.
 
-These are typical values, the same for every plant, and not tuned to
-measurements. All of a bus's capacity is taken as running, so the case has more
-inertia than the real grid at such an hour. It is for frequency and inter-area
-oscillations in a grid of this shape, not for transient or voltage stability.
+These are typical values, the same for every plant of a kind. All of a bus's
+capacity is taken as running, and with the report's droop of 5 % the Europe case
+responds some five times as strongly as the real grid. Continental Europe's
+droop is therefore tuned, as ENTSO-E did with its model, to an outage of some 1
+GW in Spain in October 2011 (Semerow et al., "Dynamic Study Model for the
+Interconnected Power System of Continental Europe in Different Simulation
+Tools", 2015):
+
+| Frequency after losing 985 MW in Spain | droop 5 % | droop 23 % | measured |
+|---|---|---|---|
+| first dip, Spain | -59 mHz | -66 mHz | about -73 mHz |
+| lowest, Germany | -24 mHz | -52 mHz | about -45 to -55 mHz |
+| lasting | -6 mHz | -27 mHz | -26 mHz |
+
+The dips measured are read off the paper's chart, for western and central Europe.
+The simulation is gridoxide's, which leaves the stabilizers out.
+
+The Nordic, British and Irish grids are not checked against a measurement, and
+machines there can fall out of step after a large outage: in the Nordic grid the
+slack's, a Finnish nuclear plant loaded above its rating. The case is for
+frequency and inter-area oscillations in a grid of this shape, not for transient
+or voltage stability.
 
 ## Releases
 
