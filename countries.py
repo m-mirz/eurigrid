@@ -27,6 +27,7 @@ Simplifications:
   are left out, and so is any part not synchronous with the continent
   (eastern Denmark), with its share of the load
 """
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -128,6 +129,19 @@ RENEWABLE = ["run_of_river", "wind_onshore", "wind_offshore", "solar", "solar_ro
 
 def read(name):
     return pd.read_csv(DATA / "osm-eur" / f"{name}.csv", quotechar="'")
+
+
+@lru_cache(maxsize=1)
+def plant_list():
+    return pd.read_csv(DATA / "ppm" / "powerplants.csv", low_memory=False)
+
+
+def plants_of(name):
+    """powerplantmatching's plants of a country in operation in YEAR, with eGon's carrier."""
+    p = plant_list()
+    p = p[(p.Country == name) & (p.DateOut.isna() | (p.DateOut > YEAR)) & (p.DateIn.isna() | (p.DateIn <= YEAR))]
+    p = p.assign(carrier=p.Technology.map(CARRIER).fillna(p.Fueltype.map(FUEL)))
+    return p[p.carrier.notna() & (p.Capacity > 0)]
 
 
 def km(x0, y0, x1, y1):
@@ -311,7 +325,6 @@ def add_countries(codes, bus, line, trafo, load, gen):
     meshed = set(ends.value_counts().loc[lambda c: c >= 2].index)
 
     ts = np.load(DATA / "load_timeseries.npz")
-    plants_all = pd.read_csv(DATA / "ppm" / "powerplants.csv")
     new_load, new_gen = [], []
     for code in codes:
         cfg = COUNTRIES[code]
@@ -328,10 +341,7 @@ def add_countries(codes, bus, line, trafo, load, gen):
         share = share[share.index.isin(on)]
         new_load.append(pd.DataFrame({"bus": share.index, "carrier": "AC", "p": share.values * total, "country": code}))
 
-        p = plants_all[(plants_all.Country == cfg["name"]) & (plants_all.DateOut.isna() | (plants_all.DateOut > YEAR))
-                       & (plants_all.DateIn.isna() | (plants_all.DateIn <= YEAR))]
-        p = p.assign(carrier=p.Technology.map(CARRIER).fillna(p.Fueltype.map(FUEL)))
-        p = p[p.carrier.notna() & (p.Capacity > 0)]
+        p = plants_of(cfg["name"])
         i, _ = nearest(here, p.lon.values, p.lat.values)
         at = here.index[i]
         ehv = here[here.v_nom >= 330]
