@@ -19,15 +19,30 @@ runs:
         echo "$CIMOX_SHA256  $RUNNER_TEMP/cimox" | sha256sum --check
         chmod +x "$RUNNER_TEMP/cimox"
         echo "CIMOX=$RUNNER_TEMP/cimox" >> "$GITHUB_ENV"
-    # Kept between runs; raise the number for a fresh download. A run on main keeps it for all
-    # branches, one on a pull request for that alone.
-    - id: data
+    # The eGon2035 tables, taken once from the Open Energy Platform (fetch_egon.py, about 40
+    # minutes) and kept as a release asset (release_egon.sh).
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EGON_TAG: egon2035-data
+        EGON_SHA256: 13156067d6c24f5f09ff4d3da8ad1ef9220ea5c1e22bcf2d67e220a2fa363edd
+      run: |
+        gh release download "$EGON_TAG" --repo m-mirz/eurigrid --pattern egon2035.tar.gz \
+          --dir "$RUNNER_TEMP"
+        echo "$EGON_SHA256  $RUNNER_TEMP/egon2035.tar.gz" | sha256sum --check
+        mkdir -p data
+        tar -xzf "$RUNNER_TEMP/egon2035.tar.gz" -C data
+        rm "$RUNNER_TEMP/egon2035.tar.gz"
+    # The neighbours' data, kept between runs; raise the number for a fresh download. A run
+    # on main keeps it for all branches, one on a pull request for that alone.
+    - id: countries
       uses: actions/cache@v4
       with:
-        path: data
-        key: data-1-${{ hashFiles('fetch_egon.py', 'fetch_countries.py', 'countries.py') }}
-    - if: steps.data.outputs.cache-hit != 'true'
+        path: |
+          data/osm-eur
+          data/ppm
+          data/geonames
+        key: countries-1-${{ hashFiles('fetch_countries.py', 'countries.py') }}
+    - if: steps.countries.outputs.cache-hit != 'true'
       shell: bash
-      run: |
-        .venv/bin/python fetch_egon.py
-        .venv/bin/python fetch_countries.py
+      run: .venv/bin/python fetch_countries.py
