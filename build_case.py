@@ -396,7 +396,7 @@ def dispatch(load, gen, bus):
               f" of {ren_avail:8.0f}  other {max(rest, 0):8.0f} of {ctl:8.0f}")
 
 
-def build(bus, line, trafo, load, gen):
+def build(bus, line, trafo, load, gen, cos_phi=COS_PHI_LOAD):
     kv = sorted(bus.v_nom.unique().astype(int))
     net = pp.create_empty_network(name=f"Germany {kv[0]}-{kv[-1]} kV (eGon2035 grid)", f_hz=50.0)
     pbus = {}
@@ -429,9 +429,12 @@ def build(bus, line, trafo, load, gen):
             vk_percent=vk, vkr_percent=TRAFO_VKR, pfe_kw=0.0, i0_percent=0.0,
             name=f"trafo {t.trafo_id}", index=int(t.trafo_id),
         )
-    tan_phi = np.tan(np.arccos(COS_PHI_LOAD))
-    for b, p in load.groupby("bus").p.sum().items():
+    tan_phi = np.tan(np.arccos(cos_phi))
+    fixed = load.carrier.isin(["DC", "pump"])  # a snapshot's HVDC ends and pumps: no reactive power
+    for b, p in load[~fixed].groupby("bus").p.sum().items():
         pp.create_load(net, pbus[b], p_mw=p, q_mvar=p * tan_phi, name=f"load {b}")
+    for (b, c), p in load[fixed].groupby(["bus", "carrier"]).p.sum().items():
+        pp.create_load(net, pbus[b], p_mw=p, q_mvar=0.0, name=f"{c} {b}")
 
     # one machine per bus for the solution (split_machines divides it by technology
     # afterwards): controllable buses hold voltage
@@ -641,7 +644,17 @@ def main():
     ap.add_argument("--keep-pass-through", action="store_true",
                     help="keep buses that only join lines (merged by default)")
     ap.add_argument("--min-kv", type=float, default=110, help="fold buses below this voltage into their transformers")
+    ap.add_argument("--snapshot", default=None, metavar="TIME",
+                    help="a real hour, UTC (2025-11-19T17:00Z): measured load, generation by type and "
+                         "exchanges in place of eGon2035's (snapshot.py); needs all neighbours in --countries")
     args = ap.parse_args()
+    if args.snapshot:
+        if args.hour is not None:
+            ap.error("--hour and --snapshot exclude each other")
+        import snapshot
+        snap = snapshot.Snapshot(snapshot.parse_time(args.snapshot))
+        args.hour = snapshot.egon_hour(snap.t)
+        print(f"snapshot of {snap.t:%Y-%m-%d %H:%M}Z")
 
     lts = timeseries("load_timeseries")
     total = lts.sum(axis=0)
@@ -653,15 +666,29 @@ def main():
     if args.countries:
         from countries import add_countries
         bus, line, trafo, load, gen = add_countries(args.countries.split(","), bus, line, trafo, load, gen)
+    if args.snapshot:
+        high = bus[bus.v_nom >= max(220, args.min_kv)]
+        ties = pd.concat([line, trafo])[["bus0", "bus1"]]
+        held = main_island(high, ties[ties.bus0.isin(high.index) & ties.bus1.isin(high.index)])
+        load, gen = snapshot.add_equipment(bus, load, gen, held)
     bus, line, trafo, load, gen = fold_low_voltage(bus, line, trafo, load, gen, args.min_kv)
     bus, line, trafo, load, gen = join_close_buses(bus, line, trafo, load, gen, args.join_km)
     if not args.keep_pass_through:
         bus, line = merge_pass_through(bus, line, trafo, load, gen)
     bus, line = add_x_nodes(bus, line, trafo)
-    dispatch(load, gen, bus)
-    net = build(bus, line, trafo, load, gen)
+    if args.snapshot:
+        load, gen, table, borders = snapshot.dispatch(snap, load, gen, bus, zones)
+    else:
+        dispatch(load, gen, bus)
+    net = build(bus, line, trafo, load, gen, 1.0 if args.snapshot else COS_PHI_LOAD)
 
     solve(net)
+    if args.snapshot:
+        zone_of = zones(pd.DataFrame({"bus": bus.index, "country": bus.country.values}), bus)
+        zone_of.index = bus.index
+        snapshot.trim_losses(net, bus, table, load, zone_of,
+                             lambda: pp.runpp(net, init="results", enforce_q_lims=True, algorithm="nr",
+                                              max_iteration=30, tolerance_mva=TOLERANCE_MVA))
     vm = net.res_bus.vm_pu
     print(f"converged; vm {vm.min():.3f}..{vm.max():.3f}, slack p {net.res_gen.p_mw[net.gen.slack].sum():.0f} MW, "
           f"losses {net.res_line.pl_mw.sum() + net.res_trafo.pl_mw.sum():.0f} MW")
@@ -671,12 +698,16 @@ def main():
     split_machines(net, gen)
 
     OUT.mkdir(exist_ok=True)
+    if args.snapshot:
+        snapshot.compare_borders(net, bus, borders, OUT / f"{args.name}_borders.csv")
     pp.to_json(net, OUT / f"{args.name}.json")
     write_matpower(net, OUT / f"{args.name}.m")
     bus[["country", "v_nom", "x", "y", "border"]].to_csv(OUT / f"{args.name}_buses.csv")
     countries = sorted(net.bus.zone.unique(), key=lambda c: (c != "DE", c))
     (OUT / f"{args.name}_meta.json").write_text(json.dumps({
         "hour": hour,
+        **({"snapshot": f"{snap.t:%Y-%m-%dT%H:%MZ}",
+            "dc_buses": sorted(int(b) for b in load.bus[load.carrier == "DC"].unique())} if args.snapshot else {}),
         # MATPOWER area number (cimox: SubGeographicalRegion "Area <n>") -> country, as write_matpower numbers them
         "areas": {str(i + 1): c for i, c in enumerate(countries)},
     }))

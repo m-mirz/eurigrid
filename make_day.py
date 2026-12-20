@@ -3,7 +3,11 @@ per hour: the equipment, topology and locations once, the state 24 times.
 
     .venv/bin/python make_day.py de_eu_day 2035-04-20 -- --min-kv 220 --countries AT,CH,...
 
-Each hour is the case run_all.sh builds with --hour, the hour of eGon's year
+With --real the day is a past one as measured (build_case.py --snapshot):
+
+    .venv/bin/python make_day.py de_eu_real_day 2025-11-19 --real -- --min-kv 220 --countries AT,CH,...
+
+Otherwise each hour is the case run_all.sh builds with --hour, the hour of eGon's year
 that the date and hour give (eGon2035 counts its 8,760 hours from 1 January,
 read here as UTC). All hours are built under one name, so that the converters
 give their objects the same ids, each in a folder of its own under
@@ -76,6 +80,8 @@ def main():
     ap.add_argument("--keep", type=int, default=12, help="the hour whose SSH and SV stay CGMES (default 12)")
     ap.add_argument("--jobs", type=int, default=4,
                     help="hours built at once (default 4; each takes some 1.5 GB at its peak)")
+    ap.add_argument("--real", action="store_true",
+                    help="the day as measured (build_case.py --snapshot), not eGon2035's")
     ap.add_argument("--pack-only", action="store_true", help="only pack a day already built with every hour's SSH and SV")
     ap.epilog = "after --: build_case.py's arguments, as run_all.sh passes them on"
     argv = sys.argv[1:]
@@ -88,6 +94,9 @@ def main():
     built = OUT / f"{args.name}_igm"
     if args.pack_only:
         return pack(built, args.name, day, args.keep)
+    if args.real:  # once, before the hours run side by side
+        from fetch_snapshot import fetch
+        fetch(args.date)
     work = OUT / f"{args.name}_hours"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -96,16 +105,17 @@ def main():
     def build_hour(h):
         """Hour `h` built in a folder of its own, its IGMs left in work/<hh>."""
         stamp = dt.datetime.combine(day, dt.time(h), dt.timezone.utc)
+        which = ["--snapshot", f"{stamp:%Y-%m-%dT%H:%MZ}"] if args.real else ["--hour", str(first + h)]
         place = work / f"build-{h:02d}"
         place.mkdir()
         log = place / "build.log"
         with log.open("w") as out:
-            done = subprocess.run(["./run_all.sh", args.name, "--hour", str(first + h), *build],
+            done = subprocess.run(["./run_all.sh", args.name, *which, *build],
                                   cwd=Path(__file__).parent, stdout=out, stderr=subprocess.STDOUT,
                                   env={**os.environ, "EURIGRID_OUT": str(place)})
         if done.returncode:
             tail = log.read_text().splitlines()[-15:]
-            raise RuntimeError(f"{stamp:%H:%M} (eGon hour {first + h}) failed:\n" + "\n".join(tail))
+            raise RuntimeError(f"{stamp:%H:%M} ({' '.join(which)}) failed:\n" + "\n".join(tail))
         here = work / f"{h:02d}"
         shutil.move(place / f"{args.name}_igm", here)
         shutil.rmtree(place)
@@ -114,7 +124,7 @@ def main():
         if h:  # hour 0's are kept, if the others' are the same
             for f in shared:
                 f.unlink()
-        print(f"== {stamp:%Y-%m-%d %H:%M}Z: eGon hour {first + h} built", flush=True)
+        print(f"== {stamp:%Y-%m-%d %H:%M}Z: {' '.join(which)} built", flush=True)
 
     # The hours side by side, each in its own folder under the same name, so that the
     # converters give their objects the same ids.

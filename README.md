@@ -104,6 +104,57 @@ little wind, so flows turn round as solar comes and goes. Only loads and
 dispatch change over the day, so all hours share their equipment: the
 script builds them under one name (the converters' ids follow it).
 
+## A real hour (`--snapshot`)
+
+By default each country covers its own load, so hardly anything flows between
+countries but loops and transit. `--snapshot` takes a past hour (UTC) as it was measured:
+
+```sh
+./run_all.sh de_eu_real --min-kv 220 --snapshot 2025-11-19T17:00Z --countries AT,CH,...   # all of de_eu's
+```
+
+`fetch_snapshot.py` downloads the day on first use into `data/snapshot/`: load,
+generation by type and physical border flows from Energy-Charts, Great
+Britain's generation and interconnectors from Elexon, the Nordic bidding zones
+from eSett; none needs a key. `snapshot.py` then
+
+- sets each country's load, and its generation to load plus net export, in the
+  measured mix of types, each type pro rata to capacity (in Sweden and Norway by bidding zone);
+- puts the HVDC links in, as a fixed load at one end and a negative one at the other; in the CGMES the
+  whole load of such a bus is an `EquivalentInjection`, as CGMES has no negative loads (`dc_injections.py`), and a `ControlArea`'s net interchange is that over AC lines only;
+- takes each country's losses, as solved, off its loads, so the slack covers next to nothing;
+- takes Germany's thermal and reservoir plants from powerplantmatching, as eGon2035 has no coal left.
+
+Countries' net positions are so an input, but the split over the AC borders is not:
+`out/<name>_borders.csv` sets it against the measurement. Over 62 AC borders:
+
+| Hour (UTC) | Mean flow measured | Mean absolute difference | Correlation | Default case's flows, same hour |
+|---|---|---|---|---|
+| 2025-11-19 17:00 | 811 MW | 227 MW | 0.96 | 0.10 |
+| 2025-11-19 03:00 | 776 MW | 174 MW | 0.97 | 0.10 |
+| 2025-06-18 11:00 | 633 MW | 152 MW | 0.97 | 0.06 |
+| 2025-06-18 19:00 | 611 MW | 214 MW | 0.94 | 0.05 |
+
+Borders with few alternatives (Spain-Portugal) match by construction. The largest
+differences are on Germany-France, up to 1.1 GW, and Switzerland-Italy, up to 1.2 GW.
+
+- Phase-shifting transformers are not modelled.
+- Ukraine's and Albania's load is not published there: it follows Poland's and Austria's, and
+  their generation is pro rata to capacity. Only their exchanges are measured.
+- Where a border has both AC lines and HVDC, the split is by approximate capacity (`DC_SHARE`).
+  Denmark's two areas are the least certain for it.
+- Flows inside a country, but for Sweden and Norway, rest on a type running alike everywhere:
+  wind in northern Germany at the same share of capacity as in the south.
+- HVDC within one synchronous area of a country is left out (Scotland-Wales, Sweden's south-west link).
+- Loads draw no reactive power. A few lines are overloaded (3 to 29 in these hours) and voltages run
+  from 0.91 to 1.16 p.u.
+
+A whole measured day, in the form described above:
+
+```sh
+.venv/bin/python make_day.py de_eu_real_day 2025-11-19 --real -- --min-kv 220 --countries AT,CH,...
+```
+
 ## Simplifications
 
 - The grid is eGon2035's: today's grid with the planned lines of the network
@@ -274,5 +325,8 @@ The code is under the Apache License 2.0. The grid data comes from the
 from OpenStreetMap: cases built from it are derived databases under the
 [ODbL](https://opendatacommons.org/licenses/odbl/) (© OpenStreetMap
 contributors), which is why `data/` and `out/` are not in this repository.
+The measurements for `--snapshot` come from Energy-Charts (CC BY 4.0 unless stated otherwise), Elexon
+(BMRS Data Licence Terms, with attribution) and eSett (terms not checked): read the latter two's terms
+before publishing a case built from them.
 The neighbours' grids also use PyPSA-Eur's OSM network (ODbL), powerplantmatching
 and GeoNames (CC BY 4.0).
