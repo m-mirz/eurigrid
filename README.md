@@ -311,8 +311,12 @@ gh workflow run release.yml -f day=2035-01-15  # another day; -f day= for none
 gh workflow run release.yml -f draft=true      # to look at before publishing
 ```
 
-The downloaded data is kept between runs, under a key made of the fetch scripts;
-raise the number in `.github/actions/setup/action.yml` for a fresh download.
+The eGon2035 tables take about 40 minutes to download from the Open Energy Platform,
+so the builds on GitHub take them from the `egon2035-data` release instead, which
+`./release_egon.sh publish` makes from `data/` (then put the SHA-256 it prints into
+`.github/actions/setup/action.yml`). The neighbours' data is downloaded and kept
+between runs, under a key made of `fetch_countries.py` and `countries.py`; raise the
+number in the same file for a fresh download.
 
 Every pull request, and `main`, is [checked](.github/workflows/check.yml) by
 building, validating (`validate_case.sh`) and packing three hours of the German
