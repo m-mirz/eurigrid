@@ -442,7 +442,8 @@ def main(cgmes_dir, buses_csv, meta_json):
             sub(tf, "TieFlow.positiveFlowIn", True)
             add("EQ", tf)
         s = obj("ControlArea", area, about=True)
-        sub(s, "ControlArea.netInterchange", f"{export:.4f}")
+        # CGMES counts what flows into the area.
+        sub(s, "ControlArea.netInterchange", f"{0.0 - export:.4f}")
         sub(s, "ControlArea.pTolerance", 10)
         add("SSH", s)
 
